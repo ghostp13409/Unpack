@@ -4,6 +4,11 @@
  * without the native shell. Never loaded inside the real app.
  */
 import { addDays, todayISO } from "./dates";
+import { makeDeskApi, makeRecord } from "./mockDesk";
+import { makeFiles } from "./mockFiles";
+import { makeExtras } from "./mockExtras";
+import { makeProfileApi } from "./mockProfile";
+import { makeSchedules } from "./mockSchedules";
 import type {
   Capture,
   CaptureSummary,
@@ -130,7 +135,29 @@ function score(t: Task): { score: number; reasons: string[] } {
   return { score: s, reasons };
 }
 
+const record = makeRecord(mk, tasks);
+const deskApi = makeDeskApi(record);
+const extras = makeExtras(record);
+
 export const mockApi = {
+  recordHome: record.recordHome,
+  recordTask: record.recordTask,
+  recordAnswer: record.recordAnswer,
+  recordSeen: record.recordSeen,
+  recordSession: record.recordSession,
+  suggestionDecide: record.suggestionDecide,
+  recordTell: record.recordTell,
+  recordOverview: record.recordOverview,
+  recordArchive: record.recordArchive,
+  recordHold: record.recordHold,
+  guideTick: record.guideTick,
+  sessionScreen: record.sessionScreen,
+  sessionReply: record.sessionReply,
+  ...extras,
+  ...makeProfileApi(),
+  ...makeFiles(),
+  ...deskApi,
+  ...makeSchedules(record, deskApi),
   async listTasks(includeDone: boolean): Promise<Task[]> {
     await wait();
     return tasks.filter((t) => t.status !== "dropped" && (includeDone || t.status === "todo" || t.status === "in_progress"));
@@ -268,7 +295,7 @@ export const mockApi = {
   },
   async getSettings(): Promise<SettingsView> {
     await wait();
-    return { settings, has_key: hasKey, key_hint: hasKey ? "\u2026mock" : null, data_dir: "C:\\Users\\you\\AppData\\Roaming\\com.parth.unpack", provider_status: mockStatus() };
+    return { settings, has_key: hasKey, key_hint: hasKey ? "\u2026mock" : null, data_dir: "C:\\Users\\you\\AppData\\Roaming\\com.example.unpack", provider_status: mockStatus() };
   },
   async probeProvider(): Promise<ProviderStatus> {
     await wait(300);
@@ -296,3 +323,5 @@ export const mockApi = {
     /* no-op in the browser */
   },
 };
+
+export { mockEmitter } from "./mockDesk";

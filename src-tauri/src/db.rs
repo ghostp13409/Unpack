@@ -1,7 +1,7 @@
 use rusqlite::Connection;
 use std::path::Path;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     if let Some(parent) = path.parent() {
@@ -11,7 +11,16 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     // The window, the MCP server and the command-line modes can each hold a
     // connection; wait for another writer instead of failing at once.
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
-    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
+    // Switching the journal mode does not wait for another program the way writes do, so wait here.
+    let started = std::time::Instant::now();
+    loop {
+        match conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;") {
+            Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::DatabaseBusy && started.elapsed().as_secs() < 5 => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            other => break other?,
+        }
+    }
     migrate(&conn)?;
     Ok(conn)
 }
@@ -106,6 +115,11 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             ",
         )?;
     }
+
+    // Not gated on the stored version: an older build sharing this file writes
+    // the version back to 1, and v2 is written to be repeatable.
+    crate::record::schema::migrate_v2(conn)?;
+    crate::folders::keep_earlier_defaults(conn).map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
 
     conn.execute(
         "INSERT INTO settings(key, value) VALUES ('schema_version', ?1)

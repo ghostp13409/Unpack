@@ -65,4 +65,31 @@ Spec `docs/superpowers/specs/2026-11-08-rewards-and-autostart-design.md`, plan `
 
 **v0.4.1 (2026-11-08): in-app autostart removed.** The installed v0.4.0 exe was quarantined by Microsoft Defender as `Behavior:Win32/Persistence.A!ml`. That is an ML behaviour detection on an unsigned exe writing the HKCU Run key. Defender also killed every `unpack.exe` (including the `--mcp` servers), removed the Start menu and Desktop shortcuts, and removed the uninstall entry. `tauri-plugin-autostart` is reverted, and Settings → Startup now tells the user to add a shortcut in `shell:startup` themselves. Only bring an in-app toggle back if the exe is code-signed or allowed by IT. Never add Defender exclusions on the user's behalf.
 
-**v0.4.2 (2026-11-13): visible tick and a pitch ceiling.** Open-only lists (Focus, Tasks without Show done) used to drop a completed row at once, so the checkbox's tick was never seen. The store now keeps ids completed from the UI in `lingering` for `LINGER_MS` (1 s); the lists keep showing them, and the row fades out from 700 ms. Up next is not refreshed while a row lingers (not by `patchTask`, nor by the window-focus `loadAll`); the linger timer refreshes it afterwards. The tick is an inline SVG drawn in with a stroke-dash animation, and done rows dim their text, not the checkbox. Combo pitch now tops out at +5 semitones for the task chime and +4 for the subtask tick (`MAX_CHIME_LIFT`, `MAX_TICK_LIFT` in `sound.ts`).
+**v0.4.2 (2026-11-13): visible tick and a pitch ceiling.** Open-only lists (Focus, Tasks without Show done) used to drop a completed row at once, so the checkbox's tick was never seen. The store now keeps ids completed from the UI in `lingering` for `LINGER_MS` (1 s); the lists keep showing them, and the row fades out from 700 ms. Up next is not refreshed while a row lingers (not by `patchTask`, nor by the window-focus `loadAll`); the linger timer refreshes it afterwards. The tick is an inline SVG drawn in with a stroke-dash animation, and done rows dim their text, not the checkbox. Combo pitch now tops out at +5 semitones (`MAX_CHIME_LIFT` in `sound.ts`).
+
+**v0.4.3 (2026-11-13): subtasks celebrate too.** The user's real data is mostly subtasks (they appear as ordinary rows in Focus and Tasks), and the subtask tier used to play only a quiet tick with no visuals, so completions looked uncelebrated. Now a subtask gets a smaller confetti burst (45 pieces, power 0.85) plus the task chime, and the combo label shows for every tier. The tick sound is gone. Tests in `src/lib/celebrate/index.test.ts`.
+
+## The record and the `unpack` command (2026-12-10, branch `feat/record`)
+
+Step 1 of making Unpack the home of all work, not only a to-do list. Plan: `docs/superpowers/plans/2026-12-10-record-core.md`. **This branch is local only; do not push it.**
+
+- **Schema v2** (`record/schema.rs`): new tables `spaces`, `sessions`, `entries`, `sources`, `files`, `watches`, `achievements`, `worktrees`, search table `record_fts`; new task columns `space_id`, `work_state`, `stands`, `next_step`, `slug`. The migration runs on every open and is safe to repeat, because an older installed app writes `schema_version` back to 1.
+- **Console command** `unpack` = `src/bin/unpack-cli.rs` → `cli.rs`. Installed by `support/install-cli.ps1` to `%LOCALAPPDATA%\Unpack\bin\unpack.exe` (rename-then-copy, because sessions keep it running).
+- **Sessions** (`record/session.rs`, `record/herdr.rs`): one Herdr tab per task, started with `claude --settings <data>/task-settings.json`, which carries the two hooks (`unpack hook session-start` hands over the brief; `unpack hook stop` asks for a checkpoint after 5+ tool calls with nothing saved, and hands over a waiting message). No global Claude settings are changed. `Herdr` is a trait; tests use `FakeHerdr`.
+- **No background service.** Idle sessions are parked by a throttled sweep (every 10 minutes at most) that runs inside `status`, `inbox` and every `wait` loop.
+- **Skills** in `support/skills` (front desk, right-size), copied to `~/.claude/skills` by the installer.
+- Tests never touch the real database: in-memory, or `UNPACK_DATA_DIR`.
+- Next: step 2, the front desk inside the app (chat screen, Home row of front desks, task page, Simple/Detailed switch). It gets its own plan.
+
+## The front desk in the app (v0.5.0, 2026-12-10, branch `feat/front-desk`)
+
+Step 2. Contract both halves were built against: `docs/superpowers/plans/2026-12-10-front-desk-app.md`. **Local only; do not push.**
+
+- **One `claude -p` streaming process per front desk** (`desk/host.rs`, arguments in `desk/launch.rs`): `--input-format stream-json --output-format stream-json`, `--session-id` first, `--resume` after, so a chat survives an app restart. Events are stored in `desk_events` and sent to the screen as `desk-event`. Stop is the stream's interrupt request.
+- **Permissions** go through `unpack.exe --mcp-desk` (`desk/mcp_desk.rs`, one tool, `approve`), named with `--permission-prompt-tool`. It parks a row in `desk_permissions` and polls it; the chat shows a card and writes the answer. A command line made only of `unpack` commands is allowed at once (`permission::only_unpack`); a shell tool is never allowed for good.
+- **Updates cost no turn.** A 2-second poller (`desk/poll.rs`) takes undelivered desk-side entries for tasks whose `desk_id` is an open desk and shows them as cards; their text goes at the top of the owner's next turn. The same poller fires `record-changed` when the database changed and runs the throttled sweep.
+- **Read side** in `record_view.rs` (`record_home`, `record_task`, `read_file`, …). Screens: `HomeView`, `DesksView`, `TaskPage`, `FilePanel`; the event → conversation fold is `src/lib/chat/model.ts` (pure, tested).
+- **Trials:** the window honours `UNPACK_DATA_DIR` too. To drive the real window, start it with `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<port>` and talk to that port.
+- **Installing a new exe:** Claude Code sessions keep `unpack.exe --mcp` running from the install folder, so rename the old exe and copy the new one in; do not run the installer over it.
+- Claude Code on Windows runs commands through either shell tool, so every allow rule exists for `Bash` and `PowerShell`.
+- Next: step 3 (move the open sessions into the record, needs the owner's go-ahead on the day), step 4 (suggested-task pop-up, saved proof), step 5 (achievements, search screen).

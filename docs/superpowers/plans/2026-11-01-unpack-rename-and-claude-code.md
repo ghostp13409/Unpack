@@ -19,7 +19,7 @@
 - The 350,000-char guard, per-file size caps, snake_case enums, keyring-only key storage, plain CSS tokens all stay.
 - No company context in the repo: no real names of people, customers, products, projects, orgs, emails or workspace paths in code, fixtures, mock data, or docs. A denylist kept **outside** the repo (session scratchpad) is the check; the plan does not list the terms.
 - The old name may remain only in `README.md` (one "formerly" line) and in the Unpack design/plan docs where they describe the rename; `grep -ri pgtasktracker` over everything else (excluding `.git`, lockfiles are regenerated) returns nothing.
-- Commit after every task with a conventional-commit message; identity for new commits: `git config user.email gajjarparth09@gmail.com` set locally in Task 1.
+- Commit after every task with a conventional-commit message; the owner's own git identity is set locally in Task 1 (`git config user.email`).
 
 ## Review Focus
 
@@ -39,11 +39,11 @@
 - Modify: the Unpack design doc's references to the two renamed files.
 
 **Interfaces:**
-- Produces: crate `unpack`, lib `unpack_lib`, npm package `unpack`, product name `Unpack`, identifier `com.parth.unpack`, keyring service `Unpack`, window title `Unpack`.
+- Produces: crate `unpack`, lib `unpack_lib`, npm package `unpack`, product name `Unpack`, identifier `app.unpack.desktop` (the first release used an older, personal one), keyring service `Unpack`, window title `Unpack`.
 
 - [ ] **Step 1: Write the check script in the scratchpad** (not in the repo): `rename-check.sh` runs `grep -rIi pgtasktracker --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=target --exclude-dir=dist --exclude-dir=gen . | grep -v "^./README.md" | grep -v "unpack-rename-and-claude-code"` and exits 1 if anything prints.
 - [ ] **Step 2: Run it** → Expected: exit 1, listing `index.html`, `package.json`, `Cargo.toml`, `main.rs`, `secrets.rs`, `tauri.conf.json`, `mockApi.ts`, docs.
-- [ ] **Step 3: Apply the rename**: values from Interfaces; `git mv` the two docs; `docs/overview.md` heading `# Unpack`; README first line `# Unpack` plus one line "Formerly PGTaskTracker (v0.1.0)."; `mockApi.ts` data dir string `com.parth.unpack`; HANDOFF prose. Then `npm install` and `cd src-tauri && cargo check` to regenerate both lockfiles. `git config user.email gajjarparth09@gmail.com`.
+- [ ] **Step 3: Apply the rename**: values from Interfaces; `git mv` the two docs; `docs/overview.md` heading `# Unpack`; README first line `# Unpack` plus one line "Formerly PGTaskTracker (v0.1.0)."; `mockApi.ts` data dir string (the new identifier); HANDOFF prose. Then `npm install` and `cd src-tauri && cargo check` to regenerate both lockfiles. Set the owner's git email locally.
 - [ ] **Step 4: Run the check script** → Expected: exit 0, no output.
 - [ ] **Step 5: Run `cd src-tauri && cargo test --lib` and `npm run build`** → Expected: 79 passed; build passes.
 - [ ] **Step 6: Commit** `git add -A && git commit -m "refactor: rename PGTaskTracker to Unpack"`
@@ -200,7 +200,7 @@
 ### Task 9: Docs and full verification
 
 **Files:**
-- Modify: `README.md` (providers section: Claude Code first, API key second, how readiness is decided, the data folder `%APPDATA%\com.parth.unpack`, the title bar note), `docs/superpowers/HANDOFF.md` (state after this plan)
+- Modify: `README.md` (providers section: Claude Code first, API key second, how readiness is decided, the data folder `%APPDATA%\Unpack`, the title bar note), `docs/superpowers/HANDOFF.md` (state after this plan)
 
 - [ ] **Step 1: Write the README and HANDOFF changes.**
 - [ ] **Step 1b: Write the project memory entry** (outside the repo) in Claude Code's memory directory for this repo: a `project` memory `unpack-app` saying the app is named Unpack (formerly PGTaskTracker), lives in this folder, uses the Claude Code provider by default, has headless modes, and that company context must never enter the repo; add its line to `MEMORY.md`.

@@ -116,6 +116,24 @@ pub async fn run_extraction(cfg: &AiConfig, req: &ExtractionRequest) -> Result<(
     Ok((parsed, usage_of(&resp)))
 }
 
+/// One question with its own instructions and an answer in the shape of `schema`.
+pub async fn run_json(cfg: &AiConfig, system: &str, prompt: &str, schema: &Value) -> Result<Value, AiError> {
+    if cfg.api_key.trim().is_empty() {
+        return Err(AiError::NoKey);
+    }
+    let body = json!({
+        "model": cfg.model,
+        "max_tokens": 4096,
+        "system": system,
+        "output_config": {"effort": cfg.effort, "format": {"type": "json_schema", "schema": schema}},
+        "messages": [{"role": "user", "content": prompt}]
+    });
+    let resp = post_messages(cfg, &body, &RETRY_BACKOFF_MS).await?;
+    check_stop(&resp)?;
+    let text = first_text(&resp).ok_or_else(|| AiError::BadJson("no text block in response".to_string()))?;
+    serde_json::from_str(text).map_err(|e| AiError::BadJson(e.to_string()))
+}
+
 /// Sends a tiny request; returns the model name the API reports.
 pub async fn test_connection(cfg: &AiConfig) -> Result<String, AiError> {
     if cfg.api_key.trim().is_empty() {

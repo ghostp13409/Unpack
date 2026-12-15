@@ -200,13 +200,17 @@ pub struct CcRun {
 }
 
 async fn run_print(run: &CcRun, prompt: &str, schema: &Value, extra: &[String], cwd: &Path) -> Result<Envelope, CcError> {
+    run_print_with(run, SYSTEM_PROMPT, prompt, schema, extra, cwd).await
+}
+
+async fn run_print_with(run: &CcRun, system: &str, prompt: &str, schema: &Value, extra: &[String], cwd: &Path) -> Result<Envelope, CcError> {
     let mut cmd = command(&run.exe);
     cmd.arg("-p")
         .args(["--output-format", "json"])
         .arg("--json-schema")
         .arg(schema.to_string())
         .arg("--system-prompt")
-        .arg(SYSTEM_PROMPT)
+        .arg(system)
         .args(["--model", &run.model, "--effort", &run.effort])
         .args(["--no-session-persistence", "--disable-slash-commands", "--permission-prompts", "none", "--strict-mcp-config"])
         // No user/project settings: no hooks, plugins or CLAUDE.md context leak into the extraction.
@@ -288,6 +292,13 @@ pub async fn run_extraction(run: &CcRun, req: &ExtractionRequest) -> Result<(Mod
     let out = env.structured_output.ok_or(CcError::NoStructuredOutput)?;
     let parsed: ModelResponse = serde_json::from_value(out).map_err(|e| CcError::BadJson(e.to_string()))?;
     Ok((parsed, env.usage))
+}
+
+/// One question with its own instructions and an answer in the shape of `schema`; no tools.
+pub async fn run_json(run: &CcRun, system: &str, prompt: &str, schema: &Value) -> Result<Value, CcError> {
+    std::fs::create_dir_all(&run.scratch_dir).map_err(|e| CcError::Io(e.to_string()))?;
+    let env = run_print_with(run, system, prompt, schema, &["--tools".to_string(), String::new()], &run.scratch_dir).await?;
+    env.structured_output.ok_or(CcError::NoStructuredOutput)
 }
 
 /// Sends a tiny request; returns the model name Claude Code reports.

@@ -138,7 +138,7 @@ React (Vite, TS)  ──invoke()──▶  Tauri commands (Rust)
 
 **(my calls)** Plain CSS with variables instead of Tailwind to keep the design exact and the bundle small; `zustand` for state; `lucide-react` for icons; `@tauri-apps/plugin-dialog` for file picking and the Tauri window drag-drop event for dropping files onto the window; no ORM.
 
-### 6.1 Data (SQLite, in the Tauri app data dir, e.g. `%APPDATA%\com.parth.unpack\tasks.db`)
+### 6.1 Data (SQLite, in the Tauri app data dir, e.g. `%APPDATA%\Unpack\tasks.db`)
 ```
 tasks(id TEXT PK, title, description, status, priority, category, due_date, parent_id, pinned INT,
       snoozed_until, created_at, updated_at, completed_at)

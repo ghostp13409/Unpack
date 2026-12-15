@@ -181,3 +181,417 @@ export const STATUS_LABEL: Record<Status, string> = {
   done: "Done",
   dropped: "Dropped",
 };
+
+// ---------- the record (step 2: Home, task page, files) ----------
+
+/** "done" is the task's status, not a work state. */
+export type WorkState = "none" | "running" | "parked" | "needs_you";
+export type SessionState = "working" | "idle" | "blocked" | "starting";
+
+export interface Home {
+  needs_you: NeedsYou[];
+  spaces: HomeSpace[];
+  herdr_up: boolean;
+  /** When Check for updates was last sent, by any front desk. */
+  last_checked: string | null;
+  /** Open "looks like a task" suggestions, oldest first. */
+  suggestions: Suggestion[];
+  /** Suggested achievements waiting for a yes. */
+  achievements_waiting: number;
+  /** How many tasks are in each life, archived ones included. */
+  counts: Record<Life, number>;
+  archived: number;
+  /** Schedules a front desk offered that wait for a yes. */
+  schedule_suggestions: Schedule[];
+}
+
+export interface Suggestion {
+  id: string;
+  space: string;
+  title: string;
+  body: string;
+  /** Who the item came from, when known. */
+  sender: string | null;
+  /** "chat" | "email" | "transcript" | "typed" | null */
+  source_kind: string | null;
+  created_at: string;
+}
+
+export type Life = "active" | "waiting" | "on_hold" | "done" | "abandoned" | "dropped";
+
+/** One step of a guide: something the owner does by hand. */
+export interface GuideStep {
+  text: string;
+  cmd: string | null;
+  link: string | null;
+  done: boolean;
+}
+
+export interface NeedsYou {
+  /** "session": the task's session waits in its terminal; entry_id is then "session:<task id>". */
+  kind: "question" | "result" | "guide" | "session";
+  /** Questions: the background needed to answer, and the answer the session would pick. */
+  context: string | null;
+  recommend: string | null;
+  /** Guides; [] otherwise. */
+  steps: GuideStep[];
+  entry_id: string;
+  task_id: string;
+  slug: string;
+  space: string;
+  title: string;
+  body: string;
+  /** Answer buttons for a question; [] when none. */
+  options: string[];
+  created_at: string;
+}
+
+export interface HomeSpace {
+  id: string;
+  name: string;
+  tasks: HomeTask[];
+}
+
+export interface HomeTask {
+  id: string;
+  slug: string;
+  title: string;
+  status: Status;
+  work_state: WorkState;
+  stands: string | null;
+  next_step: string | null;
+  updated_at: string;
+  session: SessionState | null;
+  waiting_on: string[];
+  open_questions: number;
+  life: Life;
+  on_hold: boolean;
+  /** Its session waits for a key press in its terminal. */
+  blocked: boolean;
+  /** The latest result, cut short; null when there is none. */
+  last_result: string | null;
+  steps_done: number;
+  steps_total: number;
+}
+
+export interface RecordSource {
+  id: string;
+  kind: string;
+  sender: string | null;
+  received_at: string | null;
+  body: string;
+  file_path: string | null;
+}
+
+export interface RecordEntry {
+  id: string;
+  kind: string;
+  body: string;
+  why: string | null;
+  replaces: string | null;
+  replaced_body: string | null;
+  source: RecordSource | null;
+  answer_to: string | null;
+  answered: boolean;
+  from_session: boolean;
+  /** Answer buttons for a question; [] when none. */
+  options: string[];
+  context: string | null;
+  recommend: string | null;
+  /** Guides; [] otherwise. */
+  steps: GuideStep[];
+  created_at: string;
+}
+
+export interface RecordFile {
+  id: string;
+  path: string;
+  title: string;
+  summary: string;
+  created_at: string;
+  exists: boolean;
+}
+
+export interface Watch {
+  id: string;
+  what: string;
+  kind: string;
+  ref: string | null;
+  since: string;
+  last_checked: string | null;
+  state: string;
+}
+
+export interface SessionInfo {
+  id: string;
+  account: string;
+  started_at: string;
+  ended_at: string | null;
+  end_reason: string | null;
+  live: boolean;
+  /** An ended conversation that can be reopened. */
+  can_resume: boolean;
+}
+
+export interface TaskPage {
+  task: Task;
+  slug: string;
+  space: string | null;
+  work_state: WorkState;
+  stands: string | null;
+  next_step: string | null;
+  question: RecordEntry | null;
+  entries: RecordEntry[];
+  files: RecordFile[];
+  watches: Watch[];
+  sessions: SessionInfo[];
+  subtasks: Task[];
+  life: Life;
+  on_hold: boolean;
+  archived: boolean;
+  blocked: boolean;
+  /** 1-3 short lines for Simple: the latest result, else the latest progress, newest first. */
+  summary: string[];
+}
+
+export interface OverviewTask {
+  id: string;
+  slug: string;
+  title: string;
+  space: string;
+  life: Life;
+  archived: boolean;
+  stands: string | null;
+  last_worked_at: string;
+  created_at: string;
+}
+
+export type SessionReply = "yes" | "no" | "type" | "focus";
+
+export type SessionAction = "open" | "park" | "done" | "drop" | "resume";
+
+export interface FolderEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size: number;
+  modified: string | null;
+}
+
+export type OpenIn = "default" | "editor" | "explorer" | "terminal" | "herdr";
+
+export interface FileView {
+  path: string;
+  name: string;
+  kind: "markdown" | "code" | "html" | "image" | "text" | "table" | "video" | "audio" | "pdf" | "folder" | "other";
+  /** A link the window can load: video, audio, pdf and large images. */
+  url: string | null;
+  /** Folders: what is inside (folders first). [] otherwise. */
+  entries: FolderEntry[];
+  /** The folder above, or null at the top. */
+  parent: string | null;
+  language: string | null;
+  text: string | null;
+  data_url: string | null;
+  size: number;
+  truncated: boolean;
+}
+
+// ---------- front desks ----------
+
+export type DeskState = "idle" | "working" | "needs_you" | "stopped";
+
+/** A task a front desk handed off that is worth a look right now. */
+export interface DeskTask {
+  task_id: string;
+  slug: string;
+  title: string;
+  space: string;
+  state: "running" | "needs_you" | "result";
+  /** The unseen result or guide, or the open question. */
+  entry_id: string | null;
+}
+
+export interface Desk {
+  id: string;
+  name: string;
+  account: string;
+  state: DeskState;
+  created_at: string;
+  last_used_at: string;
+  preview: string;
+  tasks: DeskTask[];
+  /** The desk is open in a Herdr tab; the chat here is paused. */
+  in_terminal: boolean;
+}
+
+export type DeskBlock =
+  | { type: "text"; text: string }
+  | { type: "tool_use"; id: string; name: string; input: Record<string, unknown> };
+
+export type DeskStatus = "starting" | "working" | "idle" | "stopped" | "error";
+export type PermissionDecision = "allow" | "always" | "deny";
+
+export interface UpdateBody {
+  task_id: string;
+  slug: string;
+  space: string;
+  title: string;
+  entry_id: string;
+  entry_kind: "question" | "report" | "guide";
+  body: string;
+  /** Answer buttons; missing on older events. */
+  options?: string[];
+  context?: string | null;
+  recommend?: string | null;
+  steps?: GuideStep[];
+}
+
+/** One event from a front desk. `seq` is the stored row id, or 0 for `delta` and `status`. */
+export type DeskEvent = { desk_id: string; seq: number; created_at: string } & (
+  | { kind: "user"; body: { text: string; /** The title of the schedule that sent it. */ scheduled?: string } }
+  | { kind: "delta"; body: { text: string } }
+  | { kind: "assistant"; body: { content: DeskBlock[] } }
+  | { kind: "tool_result"; body: { tool_use_id: string; text: string; is_error: boolean } }
+  | { kind: "result"; body: { is_error: boolean; text?: string; duration_ms: number } }
+  | { kind: "status"; body: { state: DeskStatus; message?: string } }
+  | { kind: "update"; body: UpdateBody }
+  | { kind: "permission"; body: { id: string; tool: string; input: unknown } }
+  | { kind: "permission_done"; body: { id: string; decision: PermissionDecision } }
+);
+export type DeskEventKind = DeskEvent["kind"];
+
+// ---------- search and achievements ----------
+
+export type SearchKind = "task" | "ask" | "decision" | "finding" | "progress" | "result" | "question" | "answer" | "checkpoint" | "file" | "source";
+
+export interface SearchHit {
+  kind: SearchKind;
+  ref_id: string;
+  task_id: string | null;
+  slug: string | null;
+  /** "" when it belongs to no task. */
+  task_title: string;
+  space: string;
+  /** The matching part, or the whole line when short. */
+  text: string;
+  /** Decisions. */
+  why: string | null;
+  /** The decision this one replaced. */
+  replaced: string | null;
+  /** Files, and messages kept as a file. */
+  path: string | null;
+  /** Messages. */
+  sender: string | null;
+  /** ISO time. */
+  when: string;
+}
+
+export interface Achievement {
+  id: string;
+  task_id: string | null;
+  slug: string | null;
+  task_title: string;
+  space: string;
+  title: string;
+  background: string;
+  value: string;
+  /** YYYY-MM-DD */
+  happened_on: string;
+  status: "suggested" | "kept";
+  /** The task's files, at most 5: the proof. */
+  files: RecordFile[];
+  /** Messages kept with the task. */
+  messages: number;
+}
+
+// ---------- profile, where sessions run, bringing in Herdr sessions (v0.8.0) ----------
+
+/** A Herdr terminal that runs Claude Code and is not yet a task's session. */
+export interface ImportCandidate {
+  terminal: string;
+  herdr_space: string;
+  herdr_space_id: string;
+  tab: string;
+  folder: string;
+  status: "working" | "idle" | "blocked";
+  /** The Claude session id when it could be found. */
+  conversation: string | null;
+}
+export interface ImportName {
+  terminal: string;
+  space: string;
+  title: string;
+}
+export interface ImportItem {
+  terminal: string;
+  space: string;
+  title: string;
+}
+export interface ImportDone {
+  added: number;
+  /** Tab names left open. */
+  left_working: string[];
+}
+
+export interface Account {
+  name: string;
+  command: string;
+  config_dir: string;
+}
+export interface Profile {
+  owner_notes: string;
+  update_sources: string;
+  default_folder: string;
+  home: string;
+  editor_cmd: string;
+  terminal: "" | "herdr-app" | "herdr";
+  subagent_model: string;
+  onboarded: boolean;
+  accounts: Account[];
+  account_default: string;
+}
+export interface ToolState {
+  found: boolean;
+  running: boolean;
+  /** The version, or what is wrong, in plain words. */
+  detail: string;
+}
+export interface TerminalCheck {
+  herdr_app: ToolState;
+  herdr: ToolState;
+  claude: ToolState;
+  picked: "herdr-app" | "herdr" | null;
+}
+
+// ---------- schedules ----------
+
+export interface Schedule {
+  id: string;
+  desk_id: string | null;
+  desk_name: string | null;
+  title: string;
+  prompt: string;
+  kind: "every" | "daily";
+  every_minutes: number | null;
+  at: string | null;
+  days: number[];
+  state: "on" | "off" | "suggested";
+  last_run_at: string | null;
+  last_status: string | null;
+  next_run_at: string | null;
+  /** In words: "Every hour", "Weekdays at 8:30". */
+  when: string;
+}
+
+export interface ScheduleDraft {
+  id: string | null;
+  desk_id: string | null;
+  title: string;
+  prompt: string;
+  kind: "every" | "daily";
+  every_minutes: number | null;
+  at: string | null;
+  days: number[];
+  on: boolean;
+}

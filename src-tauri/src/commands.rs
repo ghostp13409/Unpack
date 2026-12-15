@@ -226,6 +226,15 @@ pub fn up_next(state: State<'_, AppState>, limit: usize) -> CmdResult<Vec<Ranked
     Ok(rank_up_next(&all, today, limit))
 }
 
+/// Asks the model the owner set up for captures one question, answered as JSON in the shape of `schema`.
+pub async fn ask_model_json(db: &Mutex<Connection>, data_dir: &Path, system: &str, prompt: &str, schema: &serde_json::Value) -> CmdResult<serde_json::Value> {
+    let settings = settings::load(&*lock_db(db)?);
+    match Provider::parse(&settings.provider).unwrap_or(Provider::ApiKey) {
+        Provider::ApiKey => crate::ai::client::run_json(&ai_config(&settings)?, system, prompt, schema).await.map_err(|e| e.to_string()),
+        Provider::ClaudeCode => claude_code::run_json(&cc_run(&settings, data_dir)?, system, prompt, schema).await.map_err(|e| e.to_string()),
+    }
+}
+
 fn ai_config(settings: &Settings) -> CmdResult<AiConfig> {
     let api_key = secrets::get_api_key()?.ok_or_else(|| AiError::NoKey.to_string())?;
     Ok(AiConfig {
@@ -432,6 +441,34 @@ pub async fn test_connection(state: State<'_, AppState>) -> CmdResult<String> {
     }
 }
 
+/// What may be handed to Windows to open: a web or mail link, or a file or folder that exists.
+pub fn external_target(target: &str) -> CmdResult<String> {
+    let lower = target.to_ascii_lowercase();
+    if ["https://", "http://", "mailto:"].iter().any(|scheme| lower.starts_with(scheme)) {
+        return Ok(target.to_string());
+    }
+    let path = std::path::Path::new(target);
+    if crate::record_view::is_network_path(target) || !path.is_absolute() || !path.exists() {
+        return Err(format!("Cannot open {target}"));
+    }
+    // "Open" on a program or a script would run it. Show the folder it is in instead.
+    const RUNS: [&str; 22] = ["exe", "bat", "cmd", "com", "scr", "pif", "msi", "msp", "lnk", "url", "js", "jse", "vbs", "vbe", "wsf", "wsh", "hta", "ps1", "psm1", "reg", "jar", "cpl"];
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if path.is_file() && RUNS.contains(&ext.as_str()) {
+        return path.parent().map(|dir| dir.to_string_lossy().to_string()).ok_or_else(|| format!("Cannot open {target}"));
+    }
+    Ok(target.to_string())
+}
+
+/// Opens a link in the browser, or a file with its default app.
+#[tauri::command]
+pub fn open_external(app: tauri::AppHandle, target: String) -> CmdResult<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let target = external_target(&target)?;
+    let opened = if std::path::Path::new(&target).is_absolute() { app.opener().open_path(target, None::<&str>) } else { app.opener().open_url(target, None::<&str>) };
+    opened.map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub fn open_data_folder(app: tauri::AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
     use tauri_plugin_opener::OpenerExt;
@@ -442,6 +479,23 @@ pub fn open_data_folder(app: tauri::AppHandle, state: State<'_, AppState>) -> Cm
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_web_links_and_real_files_are_opened_outside() {
+        let dir = std::env::temp_dir();
+        assert_eq!(external_target("https://example.org/a"), Ok("https://example.org/a".to_string()));
+        assert_eq!(external_target("mailto:sam@example.org"), Ok("mailto:sam@example.org".to_string()));
+        assert_eq!(external_target(&dir.to_string_lossy()), Ok(dir.to_string_lossy().to_string()));
+        assert!(external_target("file:///C:/projects/a.exe").is_err());
+        assert!(external_target("javascript:alert(1)").is_err());
+        assert!(external_target("notes.md").is_err(), "a path must be absolute");
+        assert!(external_target("C:/projects/no-such-file-here.md").is_err());
+        assert!(external_target("\\\\host\\share\\a.md").is_err() && external_target("//host/share/a.md").is_err(), "never a network share");
+        let program = dir.join(format!("unpack-test-{}.CMD", std::process::id()));
+        std::fs::write(&program, "rem nothing").unwrap();
+        assert_eq!(external_target(&program.to_string_lossy()), Ok(dir.to_string_lossy().trim_end_matches(['\\', '/']).to_string()), "a program is shown in its folder, not started");
+        let _ = std::fs::remove_file(program);
+    }
 
     #[test]
     fn provider_parse_accepts_two_values_only() {

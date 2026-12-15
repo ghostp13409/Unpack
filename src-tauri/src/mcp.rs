@@ -48,8 +48,8 @@ pub struct Server {
 }
 
 /// Opens the app's database and serves MCP on stdin/stdout until the client hangs up.
-pub fn serve_stdio(identifier: &str) -> i32 {
-    let dir = data_dir(identifier);
+pub fn serve_stdio() -> i32 {
+    let dir = data_dir();
     if let Err(e) = std::fs::create_dir_all(&dir) {
         eprintln!("Could not create the data folder: {e}");
         return 1;
@@ -73,15 +73,39 @@ pub fn serve_stdio(identifier: &str) -> i32 {
     }
 }
 
-fn rpc_result(id: Value, result: Value) -> Value {
+/// Reads newline-delimited JSON-RPC messages, hands each to `handle`, and writes one reply line per reply.
+pub(crate) fn serve_lines<R: BufRead, W: Write>(input: R, mut out: W, handle: impl Fn(&Value) -> Option<Value>) -> std::io::Result<()> {
+    for line in input.lines() {
+        let line = line?;
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let reply = match serde_json::from_str::<Value>(line) {
+            Ok(Value::Array(batch)) => {
+                let replies: Vec<Value> = batch.iter().filter_map(&handle).collect();
+                (!replies.is_empty()).then_some(Value::Array(replies))
+            }
+            Ok(msg) => handle(&msg),
+            Err(e) => Some(rpc_error(Value::Null, -32700, &format!("Parse error: {e}"))),
+        };
+        if let Some(reply) = reply {
+            writeln!(out, "{reply}")?;
+            out.flush()?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn rpc_result(id: Value, result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
 }
 
-fn rpc_error(id: Value, code: i64, message: &str) -> Value {
+pub(crate) fn rpc_error(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
-fn tool_text(payload: &Value, is_error: bool) -> Value {
+pub(crate) fn tool_text(payload: &Value, is_error: bool) -> Value {
     let text = match payload {
         Value::String(s) => s.clone(),
         other => other.to_string(),
@@ -95,27 +119,8 @@ impl Server {
     }
 
     /// Reads newline-delimited JSON-RPC messages and writes one reply line per request.
-    pub fn serve<R: BufRead, W: Write>(&self, input: R, mut out: W) -> std::io::Result<()> {
-        for line in input.lines() {
-            let line = line?;
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            let reply = match serde_json::from_str::<Value>(line) {
-                Ok(Value::Array(batch)) => {
-                    let replies: Vec<Value> = batch.iter().filter_map(|m| self.handle(m)).collect();
-                    (!replies.is_empty()).then_some(Value::Array(replies))
-                }
-                Ok(msg) => self.handle(&msg),
-                Err(e) => Some(rpc_error(Value::Null, -32700, &format!("Parse error: {e}"))),
-            };
-            if let Some(reply) = reply {
-                writeln!(out, "{reply}")?;
-                out.flush()?;
-            }
-        }
-        Ok(())
+    pub fn serve<R: BufRead, W: Write>(&self, input: R, out: W) -> std::io::Result<()> {
+        serve_lines(input, out, |msg| self.handle(msg))
     }
 
     /// Handles one message. Notifications and stray responses get no reply.
@@ -447,9 +452,14 @@ impl Server {
     }
 }
 
-fn initialize(params: &Value) -> Value {
+/// The protocol revision to answer with: the client's when this server speaks it, else the latest.
+pub(crate) fn negotiate_version(params: &Value) -> &'static str {
     let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or(LATEST_VERSION);
-    let version = if SUPPORTED_VERSIONS.contains(&asked) { asked } else { LATEST_VERSION };
+    SUPPORTED_VERSIONS.iter().copied().find(|v| *v == asked).unwrap_or(LATEST_VERSION)
+}
+
+fn initialize(params: &Value) -> Value {
+    let version = negotiate_version(params);
     json!({
         "protocolVersion": version,
         "capabilities": {"tools": {"listChanged": false}},

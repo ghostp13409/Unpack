@@ -5,7 +5,7 @@ use std::str::FromStr;
 pub type RepoError = rusqlite::Error;
 pub type Result<T> = std::result::Result<T, RepoError>;
 
-const TASK_COLS: &str = "id, title, description, status, priority, category, due_date, parent_id, pinned, snoozed_until, created_at, updated_at, completed_at";
+pub(crate) const TASK_COLS: &str = "id, title, description, status, priority, category, due_date, parent_id, pinned, snoozed_until, created_at, updated_at, completed_at";
 
 fn parse_err(msg: String) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, msg.into())

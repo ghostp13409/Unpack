@@ -26,10 +26,10 @@ use std::str::FromStr;
 
 const MODES: [&str; 4] = ["--probe", "--list-tasks", "--import", "--set-status"];
 
-/// `%APPDATA%\<identifier>`, the same folder Tauri resolves as the app data dir on Windows.
-pub fn data_dir(identifier: &str) -> PathBuf {
-    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    base.join(identifier)
+/// The data folder, the same one the window uses (see `folders::data_dir`).
+/// `UNPACK_DATA_DIR` replaces it, so trials and tests never touch the real data.
+pub fn data_dir() -> PathBuf {
+    crate::folders::data_dir()
 }
 
 fn flag_value(args: &[String], flag: &str) -> Option<String> {
@@ -37,13 +37,13 @@ fn flag_value(args: &[String], flag: &str) -> Option<String> {
 }
 
 /// Runs a headless mode when the arguments ask for one. `None` means "open the window as usual".
-pub fn maybe_run(identifier: &str, args: &[String]) -> Option<i32> {
+pub fn maybe_run(args: &[String]) -> Option<i32> {
     let mode = args.get(1)?;
     if !MODES.contains(&mode.as_str()) {
         return None;
     }
     let out = flag_value(args, "--out");
-    let result = run_mode(identifier, mode, args);
+    let result = run_mode(mode, args);
     let (code, body) = match result {
         Ok(v) => (0, v),
         Err(e) => (1, json!({"ok": false, "error": e})),
@@ -60,8 +60,8 @@ pub fn maybe_run(identifier: &str, args: &[String]) -> Option<i32> {
     Some(code)
 }
 
-fn run_mode(identifier: &str, mode: &str, args: &[String]) -> Result<Value, String> {
-    let dir = data_dir(identifier);
+fn run_mode(mode: &str, args: &[String]) -> Result<Value, String> {
+    let dir = data_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create the data folder: {e}"))?;
     let conn = db::open(&dir.join("tasks.db")).map_err(|e| format!("Database error: {e}"))?;
     match mode {
@@ -188,13 +188,7 @@ mod tests {
 
     #[test]
     fn maybe_run_ignores_normal_launch() {
-        assert_eq!(maybe_run("com.parth.unpack", &["unpack.exe".to_string()]), None);
-        assert_eq!(maybe_run("com.parth.unpack", &[]), None);
-    }
-
-    #[test]
-    fn data_dir_is_under_appdata_with_the_identifier() {
-        let d = data_dir("com.parth.unpack");
-        assert!(d.ends_with("com.parth.unpack"), "{}", d.display());
+        assert_eq!(maybe_run(&["unpack.exe".to_string()]), None);
+        assert_eq!(maybe_run(&[]), None);
     }
 }

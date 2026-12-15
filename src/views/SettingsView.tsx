@@ -4,6 +4,7 @@ import { Button } from "../components/Button";
 import * as api from "../lib/api";
 import type { Settings } from "../lib/types";
 import { useStore } from "../store/useStore";
+import { EditorSection, FoldersSection, HowIWorkSection, ImportSection, LoginsSection, SessionsSection, WelcomeAgainSection } from "./ProfileSettings";
 
 export function SettingsView() {
   const view = useStore((s) => s.settings);
@@ -99,6 +100,7 @@ export function SettingsView() {
           </div>
         </header>
 
+        <h2 className="settings-group first">Set up</h2>
         <section className="settings-section" style={{ marginTop: 0 }}>
           <h3>Claude</h3>
           <div className="settings-grid">
@@ -224,7 +226,13 @@ export function SettingsView() {
           </div>
         </section>
 
-        <section className="settings-section">
+        <h2 className="settings-group">Work</h2>
+        <HowIWorkSection />
+        <SessionsSection />
+        <ImportSection />
+
+        <h2 className="settings-group">App</h2>
+        <section className="settings-section" style={{ marginTop: 0 }}>
           <h3>Appearance</h3>
           <div className="settings-grid">
             <label>Theme</label>
@@ -284,6 +292,14 @@ export function SettingsView() {
             </div>
           </div>
         </section>
+        <WelcomeAgainSection />
+
+        <details className="settings-more">
+          <summary>More</summary>
+          <FoldersSection />
+          <EditorSection />
+          <LoginsSection />
+        </details>
       </div>
     </div>
   );

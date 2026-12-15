@@ -57,17 +57,10 @@ function note(freq: number, t0: number, dur: number, vol: number, type: Oscillat
 
 const semi = (f: number, n: number) => f * Math.pow(2, n / 12);
 
-/** Highest a combo can lift a sound, in semitones, however fast tasks get finished. */
-export const MAX_TICK_LIFT = 4;
+/** Highest a combo can lift the chime, in semitones, however fast tasks get finished. */
 export const MAX_CHIME_LIFT = 5;
 
-/** Soft tick for a sub-task; each combo step raises it a semitone, up to MAX_TICK_LIFT. */
-export function playTick(combo: number) {
-  const t = ctx().currentTime;
-  note(semi(1568, Math.min(combo, MAX_TICK_LIFT)), t, 0.08, 0.18, "triangle");
-}
-
-/** Warm two-note chime for a task; each combo step raises it a whole step, up to MAX_CHIME_LIFT. */
+/** Warm two-note chime for a task or sub-task; each combo step raises it a whole step, up to MAX_CHIME_LIFT. */
 export function playChime(combo: number) {
   const t = ctx().currentTime;
   const s = Math.min(combo * 2, MAX_CHIME_LIFT);

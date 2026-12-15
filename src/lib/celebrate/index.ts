@@ -1,6 +1,6 @@
 import type { Tier } from "./decide";
 import { bigCelebrate, burst } from "./fx";
-import { playBig, playChime, playTick } from "./sound";
+import { playBig, playChime } from "./sound";
 
 export type Origin = { x: number; y: number };
 
@@ -36,9 +36,8 @@ export function celebrate(opts: { tier: Tier; combo: number; origin: Origin | nu
   const { tier, combo, sound, motion } = opts;
   if (sound) {
     try {
-      if (tier === "subtask") playTick(combo);
-      else if (tier === "task") playChime(combo);
-      else playBig();
+      if (tier === "big") playBig();
+      else playChime(combo);
     } catch {
       // No audio: stay silent.
     }
@@ -46,9 +45,12 @@ export function celebrate(opts: { tier: Tier; combo: number; origin: Origin | nu
   if (!motion) return;
   try {
     const origin = opts.origin ?? fallbackOrigin();
+    // Subtasks show up as ordinary rows in Focus and Tasks, so they get confetti
+    // too, a little less than a whole task.
     if (tier === "task") burst(origin, 70, 1);
-    else if (tier === "big") bigCelebrate();
-    if (combo > 0 && tier !== "subtask") showCombo(origin, combo + 1);
+    else if (tier === "subtask") burst(origin, 45, 0.85);
+    else bigCelebrate();
+    if (combo > 0) showCombo(origin, combo + 1);
   } catch {
     // No canvas: skip the visuals.
   }

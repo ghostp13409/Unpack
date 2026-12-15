@@ -22,7 +22,7 @@ Why: the user has a Claude Teams account with Claude Code installed and signed i
 
 - Phone or web access. Out of scope by the user's instruction.
 - Automatic fallback from one provider to the other.
-- Migrating data from the old `%APPDATA%\com.parth.pgtasktracker` folder (the only database there is the empty one created by `tauri dev`).
+- Migrating data from the old `%APPDATA%` folder of the first release (the only database there is the empty one created by `tauri dev`).
 - Streaming, multi-turn, or tools inside the extraction call. One request, one structured result, as today.
 
 ## Anti-goals (would make this a failure even if it works)
@@ -53,7 +53,7 @@ Why: the user has a Claude Teams account with Claude Code installed and signed i
 ### Claude Code provider
 
 - **Locating the executable (my call):** search `PATH` for `claude`, `claude.exe`, `claude.cmd` in that order, then the known install locations `%USERPROFILE%\.local\bin` and `%LOCALAPPDATA%\Programs\claude`. Settings has an optional "Claude Code path" override for a user whose install is elsewhere; when set it is used verbatim. A Tauri app launched from the Start menu may see a different `PATH` than a terminal, which is why the known locations and the override exist.
-- **Sign-in probe:** run `claude auth status`, parse the JSON. "Ready" means exit 0, `loggedIn: true` **and** `authMethod == "claude.ai"`. Any other `authMethod` (a Console login or an inherited `ANTHROPIC_API_KEY`) counts as not ready with its own message: "Claude Code is signed in with an API key, not your Claude account, so it would bill per token. Run `claude` and sign in with your Claude account, or pick the API key provider here." A non-zero exit, unparsable output or `loggedIn: false` is "Not signed in. Run `claude` once in a terminal and sign in." **(my call)** Settings shows the ready result as one line: "Signed in as parth@… (Example Org Users, team plan)".
+- **Sign-in probe:** run `claude auth status`, parse the JSON. "Ready" means exit 0, `loggedIn: true` **and** `authMethod == "claude.ai"`. Any other `authMethod` (a Console login or an inherited `ANTHROPIC_API_KEY`) counts as not ready with its own message: "Claude Code is signed in with an API key, not your Claude account, so it would bill per token. Run `claude` and sign in with your Claude account, or pick the API key provider here." A non-zero exit, unparsable output or `loggedIn: false` is "Not signed in. Run `claude` once in a terminal and sign in." **(my call)** Settings shows the ready result as one line: "Signed in as sam@example.com (Example Org Users, team plan)".
 - **Child environment (my call):** every spawned `claude` process gets `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_BASE_URL` removed from its environment, so the subscription login is the only credential it can use.
 - **When the probe runs (my call):** on app launch in the background (the frontend calls a `probe_provider` command right after `get_settings`), when Settings opens, and on **Re-check**. The result (`ready`, `detail`, `checked_at`) is cached in `AppState` and persisted in the `settings` table; `get_settings` stays synchronous and returns the last known result, so the rail badge and the Capture pre-flight have an answer at once and are corrected within a few seconds of launch. A capture started while the cached result is stale just runs; a real failure is reported by the error mapping below.
 - **Extraction command** (builder may add flags that reduce the fixed per-call context, but must keep these):
@@ -93,7 +93,7 @@ Unchanged. The existing client, retries, and tests stay. The Settings "Anthropic
 
 Code and config:
 - `package.json` name → `unpack`; `src-tauri/Cargo.toml` package name → `unpack`, lib name → `unpack_lib`, description; `src-tauri/src/main.rs` and `lib.rs` references to the lib crate.
-- `src-tauri/tauri.conf.json`: `productName` → `Unpack`, `identifier` → `com.parth.unpack`, window title → `Unpack`.
+- `src-tauri/tauri.conf.json`: `productName` → `Unpack`, `identifier` → a new one (`app.unpack.desktop` after v0.8), window title → `Unpack`.
 - Keyring service name → `Unpack` (account name unchanged). A key saved under the old service is not migrated. **(my call)**
 - `index.html` title, any `<title>`, README, the mock data dir string in `mockApi.ts`, the rail/window strings, CSS comments, Rust doc comments, test names and fixtures that embed the name.
 - The icon stays as generated (it carries no text).
@@ -104,7 +104,7 @@ Memory: a project memory entry for Unpack is written in Claude Code's memory dir
 
 Folder: `<repo>` → `<parent>\Unpack`, done last, after the last commit. Windows refuses to rename a directory that is the current directory of any running process, and the Claude Code session doing the work runs inside it, so the session cannot rename it directly. How the rename happens is the user's choice (see the open question at the end). Either way, the session writes the memory entry for the new path before the rename and tells the user to reopen Claude Code in `<workspace>\Unpack`.
 
-Data: the data folder moves to `%APPDATA%\com.parth.unpack` because the identifier changes. No migration; the old folder is left alone and the README says so.
+Data: the data folder moves to a new `%APPDATA%` folder because the identifier changes. No migration; the old folder is left alone and the README says so.
 
 ## What is left to the builder
 
@@ -147,7 +147,7 @@ The app binary accepts a few command-line modes so a session (or the user) can w
 
 ### GitHub
 
-- A new repository named **Unpack** under the user's personal GitHub account (gajjarparth09@gmail.com), pushed from `master` after `feat/v1` and the Unpack branch are merged. Private by default **(my call)**; the user can flip it.
+- A new repository named **Unpack** under the owner's personal GitHub account, pushed from `master` after `feat/v1` and the Unpack branch are merged. Private by default **(my call)**; the user can flip it.
 - The `gh` CLI on this machine is signed in only as the work account. The user must sign the personal account in (`gh auth login`) before the push; the session asks for that at the right moment and does everything else.
 - Future commits in this repo use the personal email (`git config user.email` set locally) **(my call)**. Existing commits are not rewritten.
 

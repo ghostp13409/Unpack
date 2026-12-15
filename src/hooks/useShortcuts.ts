@@ -49,8 +49,8 @@ export function useShortcuts() {
           return;
         case "search":
           e.preventDefault();
-          s.setView("tasks");
-          focusAfterRender("#task-search", true);
+          s.setView("search");
+          focusAfterRender("#record-search", true);
           return;
         case "settings":
           e.preventDefault();

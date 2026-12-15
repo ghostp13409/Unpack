@@ -20,6 +20,7 @@
   --flame: #ef7a2a;
 
   --font: "Inter Variable", Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: ui-monospace, "Cascadia Code", Consolas, monospace;
   --fs-xs: 12px;
   --fs-sm: 13px;
   --fs-md: 14px;
@@ -30,6 +31,7 @@
   --titlebar: 36px;
   --rail: 56px;
   --detail: 380px;
+  --file-panel: min(480px, 36vw);
   --row: 40px;
   --gutter: 24px;
   --content-max: 880px;

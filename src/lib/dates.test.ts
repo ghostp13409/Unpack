@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { daysBetween, formatDue, formatDateTime } from "./dates";
+import { dayMonth, daysBetween, formatDue, formatDateTime } from "./dates";
 
 describe("daysBetween", () => {
   it("counts whole days from a to b", () => {
@@ -29,5 +29,19 @@ describe("formatDateTime", () => {
     const out = formatDateTime("2026-11-01T17:12:00Z");
     expect(out).toMatch(/Nov 1/);
     expect(out).toMatch(/\d{1,2}:\d{2}/);
+  });
+});
+
+describe("dayMonth", () => {
+  const now = new Date("2026-12-11T10:00:00");
+  it("writes the day first, without a year in the current year", () => {
+    expect(dayMonth("2026-12-09", now)).toBe("9 Dec");
+    expect(dayMonth("2026-12-07T23:30:00Z", now)).toMatch(/^(7|8) Dec$/);
+  });
+  it("adds the year for other years", () => {
+    expect(dayMonth("2025-03-02", now)).toBe("2 Mar 2025");
+  });
+  it("is empty for nonsense", () => {
+    expect(dayMonth("", now)).toBe("");
   });
 });

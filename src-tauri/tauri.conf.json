@@ -1,8 +1,8 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Unpack",
-  "version": "0.4.2",
-  "identifier": "com.parth.unpack",
+  "version": "0.9.0",
+  "identifier": "app.unpack.desktop",
   "build": {
     "frontendDist": "../dist",
     "devUrl": "http://localhost:5173",
@@ -25,7 +25,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:"
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: http://unpackfile.localhost unpackfile:; media-src 'self' http://unpackfile.localhost unpackfile:; frame-src 'self' http://unpackfile.localhost unpackfile:; font-src 'self' data:"
     }
   },
   "bundle": {

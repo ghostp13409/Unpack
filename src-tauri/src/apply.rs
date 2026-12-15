@@ -127,7 +127,8 @@ pub fn apply_proposal(
     proposal: &Proposal,
     selected: &[usize],
 ) -> Result<Vec<Change>, ApplyError> {
-    let tx = conn.unchecked_transaction()?;
+    // Immediate: a read that turns into a write can be refused outright when another program writes in between.
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
     let capture = get_capture(&tx, capture_id)?.ok_or(ApplyError::CaptureMissing)?;
     if capture.status != CaptureStatus::Proposed {
         return Err(ApplyError::AlreadyApplied);

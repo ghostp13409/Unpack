@@ -7,9 +7,11 @@ interface Props {
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
+  /** Extra class on the sheet, e.g. `sheet-narrow`. */
+  className?: string;
 }
 
-export function Sheet({ open, title, onClose, children, footer }: Props) {
+export function Sheet({ open, title, onClose, children, footer, className = "" }: Props) {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -25,7 +27,7 @@ export function Sheet({ open, title, onClose, children, footer }: Props) {
   if (!open) return null;
   return (
     <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="sheet" role="dialog" aria-modal="true" aria-label={title}>
+      <div className={`sheet ${className}`.trim()} role="dialog" aria-modal="true" aria-label={title}>
         <div className="sheet-head">
           <h2>{title}</h2>
           <button className="icon-btn" onClick={onClose} aria-label="Close">

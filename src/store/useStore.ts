@@ -15,7 +15,7 @@ function prefersReducedMotion(): boolean {
   return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 }
 
-export type View = "focus" | "tasks" | "activity" | "settings";
+export type View = "home" | "space" | "overview" | "whatsnew" | "desks" | "task" | "search" | "achievements" | "focus" | "tasks" | "schedules" | "activity" | "settings" | "import";
 
 interface StoreState {
   tasks: Task[];
@@ -67,7 +67,7 @@ export const useStore = create<StoreState>((set, get) => ({
   lingering: [],
   selectedId: null,
   cursorId: null,
-  view: "focus",
+  view: "home",
   groupBy: "category",
   query: "",
   upNext: [],

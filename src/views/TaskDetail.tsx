@@ -1,4 +1,4 @@
-import { Clock, Pin, Plus, Trash2, X } from "lucide-react";
+import { Clock, ExternalLink, Pin, Plus, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "../components/Button";
 import { Checkbox } from "../components/Checkbox";
@@ -7,6 +7,7 @@ import { originOf } from "../lib/celebrate";
 import { addDays, formatDateOnly, formatDateTime, todayISO } from "../lib/dates";
 import type { Priority, Status, TaskDetail as Detail } from "../lib/types";
 import { PRIORITIES, PRIORITY_LABEL, STATUS_LABEL } from "../lib/types";
+import { useRecord } from "../store/useRecord";
 import { useStore } from "../store/useStore";
 
 export function TaskDetail({ id }: { id: string }) {
@@ -16,6 +17,8 @@ export function TaskDetail({ id }: { id: string }) {
   const toggleDone = useStore((s) => s.toggleDone);
   const loadAll = useStore((s) => s.loadAll);
   const setError = useStore((s) => s.setError);
+  const home = useRecord((s) => s.home);
+  const openTask = useRecord((s) => s.openTask);
 
   const [detail, setDetail] = useState<Detail | null>(null);
   const [categories, setCategories] = useState<string[]>([]);
@@ -81,6 +84,8 @@ export function TaskDetail({ id }: { id: string }) {
     }
   };
 
+  // Only tasks in a space have a task page; Home lists those (open, parked, or done this week).
+  const hasPage = !!home?.spaces.some((s) => s.tasks.some((t) => t.id === task.id));
   const topLevelOthers = tasks.filter((t) => t.parent_id === null && t.id !== id && t.status !== "dropped");
   const snoozed = task.snoozed_until && task.snoozed_until > todayISO();
 
@@ -110,6 +115,11 @@ export function TaskDetail({ id }: { id: string }) {
           ))}
         </select>
         <div style={{ flex: 1 }} />
+        {hasPage && (
+          <Button size="sm" variant="ghost" onClick={() => openTask(task.id)}>
+            <ExternalLink size={13} /> Open task page
+          </Button>
+        )}
         <button className="icon-btn" onClick={() => selectTask(null)} aria-label="Close" title="Close (Esc)">
           <X size={16} />
         </button>

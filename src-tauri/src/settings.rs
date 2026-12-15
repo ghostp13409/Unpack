@@ -169,7 +169,7 @@ mod tests {
         let v: String = conn
             .query_row("SELECT value FROM settings WHERE key='schema_version'", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, "1", "saving settings leaves the schema version alone");
+        assert_eq!(v, "2", "saving settings leaves the schema version alone");
     }
 
     #[test]

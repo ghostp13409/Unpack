@@ -54,3 +54,19 @@ export function formatDateOnly(isoTimestamp: string): string {
   const d = new Date(isoTimestamp);
   return `${MONTHS[d.getMonth()]} ${d.getDate()}`;
 }
+
+/** "9 Dec", or "2 Mar 2025" when it is not this year. Takes YYYY-MM-DD or a full time. */
+export function dayMonth(iso: string, now: Date = new Date()): string {
+  let y: number, m: number, d: number;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+    [y, m, d] = iso.split("-").map(Number);
+    m -= 1;
+  } else {
+    const t = new Date(iso);
+    if (!iso || Number.isNaN(t.getTime())) return "";
+    y = t.getFullYear();
+    m = t.getMonth();
+    d = t.getDate();
+  }
+  return `${d} ${MONTHS[m]}${y === now.getFullYear() ? "" : ` ${y}`}`;
+}
