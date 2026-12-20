@@ -47,8 +47,11 @@ pub fn front_desk_rules(sources: Option<&str>, os: Option<&str>) -> String {
     format!(
         "{FRONT_DESK_RULES} {} When the owner says \"Check for updates\": look at {} for anything new, and at every item in `unpack watch list`. \
 Pass what belongs to a task on with `unpack tell`, offer what looks like a new task with `unpack suggest`, then answer with four short lists: passed on, needs my yes, offered as new tasks, still quiet. \
-When the owner says \"Look for achievements\": go through `unpack status` and `unpack show <task>` for work finished or moved a real step forward in the last 30 days, and for each thing worth telling a manager in a review (at most five, none twice) run \
-`unpack achieve --task <task> \"<what was achieved>\" --background \"<the problem before>\" --value \"<what it gave>\"`. Then say in two lines what you suggested; the owner keeps or drops each on the Achievements screen.",
+When the owner hands over a meeting, a transcript or an ask that starts something bigger than one task (a named project, weeks of work, several tasks), run `unpack goal list`; \
+if no goal covers it, run `unpack goal add \"<plain title>\" --aim \"<what it will help, in plain words>\" --task <each task>`. Link new tasks to a fitting active goal with `unpack goal link <goal> --task <task>`. \
+When the owner says \"Look for achievements\": run `unpack goal list`; for each active goal that is finished (its tasks done, or quiet 10+ days and the owner's work moved on) read its tasks (`unpack show <task> --full`) and its wins, then run `unpack goal done <goal>` and \
+`unpack achievement draft --goal <goal> --title \"<one line>\" --summary \"<2-3 sentences>\" --problem \"...\" --did \"<one thing done>\" ... --result \"...\" --helped \"<who>\" --metric \"<label>=<value> <unit> [before=<n>]\" --link \"<title> | <url>\"`, \
+written for a performance review: plain words, no jargon, the problem, what the owner did, the real-world result; numbers only when the record shows them (never invent a number). Leave goals that are not finished. Then say in two lines what you drafted; the owner keeps or drops each on the Achievements screen.",
         crate::record::brief::computer_line(os),
         sources.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(DEFAULT_SOURCES)
     )
@@ -264,7 +267,10 @@ mod offer_tests {
     fn the_rules_offer_new_tasks_instead_of_adding_them() {
         let rules = front_desk_rules(None, None);
         assert!(rules.contains("unpack suggest --space"), "{rules}");
-        assert!(rules.contains("Look for achievements") && rules.contains("unpack achieve --task"), "{rules}");
+        for words in ["Look for achievements", "unpack goal list", "unpack goal add", "unpack goal link", "unpack goal done", "unpack achievement draft", "never invent a number"] {
+            assert!(rules.contains(words), "{words}");
+        }
+        assert!(!rules.contains("unpack achieve --task"), "a front desk does not note wins; task sessions do");
     }
 
     #[test]

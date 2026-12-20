@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { composeNotes, fixDefault, hasLoginChoice, loginOptions, needsHerdr, OWNER_NOTES_MAX, pickedLine, terminalLines, validateLogins } from "./profile";
+import { composeNotes, fixDefault, hasLoginChoice, isCurrentLogin, loginName, loginOptions, needsHerdr, OWNER_NOTES_MAX, pickedLine, terminalLines, validateLogins } from "./profile";
 import type { TerminalCheck } from "./types";
 
 const tool = (found: boolean, running: boolean, detail = "") => ({ found, running, detail });
@@ -76,17 +76,40 @@ describe("logins and the picker", () => {
     expect(fixDefault(accounts, "two")).toBe("two");
     expect(fixDefault(accounts, "three")).toBe("");
   });
-  it("offers a choice only with more than one login", () => {
+  it("offers a choice once there is the standard login and one saved login", () => {
     expect(hasLoginChoice({ accounts: [] })).toBe(false);
-    expect(hasLoginChoice({ accounts: accounts.slice(0, 1) })).toBe(false);
+    expect(hasLoginChoice({ accounts: accounts.slice(1) })).toBe(true);
     expect(hasLoginChoice({ accounts })).toBe(true);
   });
-  it("marks the default one", () => {
+  it("always lists the standard login first, and marks the default", () => {
     expect(loginOptions({ accounts, account_default: "two" })).toEqual([
+      { value: "", label: "Standard login" },
       { value: "one", label: "one" },
       { value: "two", label: "two (default)" },
     ]);
     expect(loginOptions({ accounts, account_default: "" })[0]).toEqual({ value: "", label: "Standard login (default)" });
+    expect(loginOptions({ accounts: [], account_default: "" })).toEqual([{ value: "", label: "Standard login (default)" }]);
+  });
+  it("leaves the standard login out when a saved login already stands for it", () => {
+    const named = [
+      { name: "a", command: "claude-a", config_dir: "" },
+      { name: "b", command: "claude-b", config_dir: "C:/Users/sam/.claude-b" },
+    ];
+    expect(loginOptions({ accounts: named, account_default: "" })).toEqual([
+      { value: "a", label: "a" },
+      { value: "b", label: "b" },
+    ]);
+    expect(hasLoginChoice({ accounts: named })).toBe(true);
+    expect(hasLoginChoice({ accounts: named.slice(0, 1) })).toBe(false);
+  });
+  it("names a login for a chip", () => {
+    expect(loginName("b")).toBe("b");
+    expect(loginName("")).toBe("standard");
+    const named = { accounts: [{ name: "a", command: "claude-a", config_dir: "" }, { name: "b", command: "", config_dir: "C:/accounts/b" }] };
+    expect(loginName("", named)).toBe("a");
+    expect(isCurrentLogin("a", "", named)).toBe(true);
+    expect(isCurrentLogin("b", "", named)).toBe(false);
+    expect(isCurrentLogin("", "", named)).toBe(true);
   });
 });
 

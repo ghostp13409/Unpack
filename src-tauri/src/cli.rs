@@ -3,6 +3,7 @@
 use crate::models::Status;
 use crate::record::brief::build_brief_for;
 use crate::record::herdr::Herdr;
+use crate::record::goals;
 use crate::record::hooks;
 use crate::record::session::{self, Opened};
 use crate::record::trees;
@@ -49,11 +50,11 @@ impl Reply {
 }
 
 const USAGE: &str = "Commands: new, find, search, status, show, note, stand, step add|done|list, ask, report, guide, answer, tell, inbox, wait, \
-file add, source add, watch add|done|list|checked, achieve, config get|set, profile show|add, brief, recall, open, park, close, hold, move, space list|rename, schedule suggest|list, sweep, tree add|done. \
+file add, source add, watch add|done|list|checked, achieve, goal add|list|link|done|drop, achievement draft|import, config get|set, profile show|add, brief, recall, open, account, park, close, hold, move, space list|rename, schedule suggest|list, sweep, tree add|done. \
 Add --help to any of them to see how it is used.";
 
 /// How each command is used, for `unpack <command> --help`.
-const VERB_USAGE: [(&str, &str); 35] = [
+const VERB_USAGE: [(&str, &str); 38] = [
     ("new", "unpack new --space <space> --title \"<the outcome asked for>\" [--new-space]\nRun `unpack space list` first; --new-space only when no space fits."),
     ("find", "unpack find <words>"),
     ("search", "unpack search <words>"),
@@ -72,12 +73,15 @@ const VERB_USAGE: [(&str, &str); 35] = [
     ("file", "unpack file add <path> --title \"<title>\" [--summary \"<one line>\"]"),
     ("source", "unpack source add --kind <chat|email|transcript|typed> [--sender S] (--file P | --text T)"),
     ("watch", "unpack watch add \"<what>\" [--kind K] [--ref R] | watch done <id> [--dropped] | watch list [--task ref] | watch checked"),
-    ("achieve", "unpack achieve \"<what was achieved>\" [--background \"<the problem before>\"] [--value \"<what it gave>\"]"),
+    ("achieve", "unpack achieve \"<what was achieved>\" [--background \"<the problem before>\"] [--value \"<what it gave>\"]\nNotes a win for the task: evidence for an achievement, not shown as one."),
+    ("goal", "unpack goal add \"<title>\" --aim \"<what it will help>\" [--task <task>]... [--started YYYY-MM-DD] [--active] | goal list [--all] | goal link <goal> --task <task>... | goal done <goal> | goal drop <goal>\n<goal> is its id or a unique part of its title. A goal is a big piece of work, more than one task; it is offered to the owner unless --active. A front desk command."),
+    ("achievement", "unpack achievement draft --title \"<one line>\" --summary \"<2-3 sentences>\" [--goal <goal>] [--problem \"...\"] [--did \"<one thing done>\"]... [--result \"...\"] [--helped \"<who>\"] [--metric \"<label>=<value> <unit> [before=<n>]\"]... [--link \"<title> | <url>\"]... [--from YYYY-MM-DD] [--to YYYY-MM-DD] | unpack achievement import <file.json> [--keep]\nDrafts are offered to the owner; --keep on import keeps them at once. A front desk command."),
     ("config", "unpack config get|set|unset record.<key> [<value>]"),
     ("profile", "unpack profile show | unpack profile add \"<one lasting fact about how the owner works>\""),
     ("brief", "unpack brief [<task>]"),
     ("recall", "unpack recall <words>"),
     ("open", "unpack open <task> [--account <account>] [--resume <session>]"),
+    ("account", "unpack account <task> --to <login>\nMoves the task's idle session to another login, in place. Owner use: run it in a terminal."),
     ("park", "unpack park <task>"),
     ("close", "unpack close <task> [--dropped]"),
     ("hold", "unpack hold <task> [--off]"),
@@ -91,10 +95,11 @@ const VERB_USAGE: [(&str, &str); 35] = [
     ("hook", "unpack hook session-start|stop (run by Claude Code itself)"),
 ];
 
-const SWITCHES: [&str; 9] = ["--json", "--full", "--desk", "--dropped", "--force", "--open", "--new-space", "--off", "--weekdays"];
+const SWITCHES: [&str; 12] = ["--json", "--full", "--desk", "--dropped", "--force", "--open", "--new-space", "--off", "--weekdays", "--active", "--all", "--keep"];
 /// Options that take a value. Any other `--word` is part of the text.
 const VALUE_FLAGS: [&str; 14] = ["space", "title", "task", "why", "replaces", "next", "source", "kind", "sender", "file", "text", "ref", "summary", "timeout"];
-const MORE_VALUE_FLAGS: [&str; 15] = ["background", "value", "account", "branch", "session", "skip", "options", "resume", "context", "recommend", "step", "cmd", "link", "every", "daily"];
+const MORE_VALUE_FLAGS: [&str; 16] = ["to", "background", "value", "account", "branch", "session", "skip", "options", "resume", "context", "recommend", "step", "cmd", "link", "every", "daily"];
+const GOAL_VALUE_FLAGS: [&str; 9] = ["goal", "aim", "started", "problem", "did", "result", "helped", "metric", "from"];
 const POLL: Duration = Duration::from_secs(2);
 /// A task session's `unpack wait` never waits longer than this: it is run after being told something arrived.
 const TASK_WAIT_MAX: u64 = 5;
@@ -146,7 +151,7 @@ impl Args {
                 Some(name) if SWITCHES.contains(&a.as_str()) => {
                     flags.insert(name.to_string(), "1".to_string());
                 }
-                Some(name) if VALUE_FLAGS.contains(&name) || MORE_VALUE_FLAGS.contains(&name) => {
+                Some(name) if VALUE_FLAGS.contains(&name) || MORE_VALUE_FLAGS.contains(&name) || GOAL_VALUE_FLAGS.contains(&name) => {
                     let value = args.get(i + 1).ok_or_else(|| format!("{a} needs a value."))?;
                     flags.insert(name.to_string(), value.clone());
                     order.push((name.to_string(), value.clone()));
@@ -208,7 +213,7 @@ pub fn run(ctx: &Ctx, args: &[String]) -> Out {
 }
 
 /// Commands only the front desk may run. A task session asks the owner instead.
-const DESK_ONLY: [&str; 10] = ["new", "answer", "tell", "open", "park", "close", "sweep", "import", "hold", "move"];
+const DESK_ONLY: [&str; 13] = ["new", "answer", "tell", "open", "park", "close", "sweep", "import", "hold", "move", "account", "goal", "achievement"];
 
 fn dispatch(ctx: &Ctx, a: &Args) -> Result<Reply, String> {
     let command = a.pos.first().map(String::as_str).unwrap_or("");
@@ -246,12 +251,15 @@ fn dispatch(ctx: &Ctx, a: &Args) -> Result<Reply, String> {
         Some("source") => cmd_source(ctx, a),
         Some("watch") => cmd_watch(ctx, a),
         Some("achieve") => cmd_achieve(ctx, a),
+        Some("goal") => cmd_goal(ctx, a),
+        Some("achievement") => cmd_achievement(ctx, a),
         Some("config") => cmd_config(ctx, a),
         Some("profile") => cmd_profile(ctx, a),
         Some("brief") => cmd_brief(ctx, a),
         Some("hook") => cmd_hook(ctx, a),
         Some("recall") => cmd_recall(ctx, a),
         Some("open") => cmd_open(ctx, a),
+        Some("account") => cmd_account(ctx, a),
         Some("park") => cmd_park(ctx, a),
         Some("close") => cmd_close(ctx, a),
         Some("sweep") => cmd_sweep(ctx, a),
@@ -816,8 +824,125 @@ fn cmd_watch(ctx: &Ctx, a: &Args) -> Result<Reply, String> {
 
 fn cmd_achieve(ctx: &Ctx, a: &Args) -> Result<Reply, String> {
     let rec = task_of(ctx, a)?;
-    let id = store::suggest_achievement(ctx.conn, &rec.task.id, &a.text(1)?, a.flag("background").unwrap_or(""), a.flag("value").unwrap_or(""))?;
-    Ok(Reply::new("Suggested. The owner decides whether to keep it.", json!({"id": id})))
+    let id = goals::add_win(ctx.conn, &rec.task.id, &a.text(1)?, a.flag("background").unwrap_or(""), a.flag("value").unwrap_or(""))?;
+    Ok(Reply::new("Noted as a win for this task.", json!({"id": id})))
+}
+
+// ---- goals and achievements: a front desk's and the owner's ----
+
+fn cmd_goal(ctx: &Ctx, a: &Args) -> Result<Reply, String> {
+    const USE: &str = "Use: unpack goal add \"<title>\" --aim \"<what it will help>\" [--task <t>]... [--started YYYY-MM-DD] [--active] | goal list [--all] | goal link <goal> --task <t>... | goal done <goal> | goal drop <goal>";
+    let tasks = |a: &Args| a.all("task").into_iter().map(|t| store::resolve_task(ctx.conn, t)).collect::<Result<Vec<_>, _>>();
+    match a.pos.get(1).map(String::as_str) {
+        Some("add") => {
+            let linked = tasks(a)?;
+            let state = if a.has("active") { "active" } else { "suggested" };
+            let id = goals::add_goal(ctx.conn, &a.text(2)?, a.flag("aim").unwrap_or(""), a.flag("started").unwrap_or(""), state)?;
+            for rec in &linked {
+                goals::link_task(ctx.conn, &id, &rec.task.id)?;
+            }
+            let text = if state == "active" { "Added as an active goal." } else { "Suggested. The owner decides whether to keep it." };
+            Ok(Reply::new(text, json!({"id": id, "state": state})))
+        }
+        Some("list") => {
+            let all = goals::list_goals(ctx.conn, a.has("all"))?;
+            let text = if all.is_empty() {
+                "No goals.".to_string()
+            } else {
+                all.iter()
+                    .map(|g| {
+                        let mut lines = vec![format!("{}  {} ({}, since {}{}, {} win{})", short(&g.id), g.title, g.state, g.started_on, g.finished_on.as_ref().map(|f| format!(", finished {f}")).unwrap_or_default(), g.wins, if g.wins == 1 { "" } else { "s" })];
+                        if !g.aim.is_empty() {
+                            lines.push(format!("  Aim: {}", g.aim));
+                        }
+                        lines.extend(g.tasks.iter().map(|t| format!("  - {} ({}, updated {})", t.slug, t.status, t.updated_at.get(..10).unwrap_or(&t.updated_at))));
+                        for w in goals::wins_for_goal(ctx.conn, &g.id).unwrap_or_default() {
+                            let more = [w.background.as_str(), w.value.as_str()].iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join(" / ");
+                            lines.push(format!("  win ({}): {}{}", w.happened_on, w.title, if more.is_empty() { String::new() } else { format!(" ({more})") }));
+                        }
+                        lines.join("\n")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            Ok(Reply::new(text, json!({"goals": serde_json::to_value(&all).unwrap_or(Value::Null)})))
+        }
+        Some("link") => {
+            let id = goals::find_goal(ctx.conn, a.at(2, "the goal")?)?;
+            let linked = tasks(a)?;
+            if linked.is_empty() {
+                return Err("Say which task: --task <task>.".to_string());
+            }
+            for rec in &linked {
+                goals::link_task(ctx.conn, &id, &rec.task.id)?;
+            }
+            Ok(Reply::new(format!("Linked {}.", linked.iter().map(|r| r.slug.as_str()).collect::<Vec<_>>().join(", ")), json!({"id": id})))
+        }
+        Some(verb @ ("done" | "drop")) => {
+            let id = goals::find_goal(ctx.conn, a.at(2, "the goal")?)?;
+            goals::set_goal_state(ctx.conn, &id, if verb == "done" { "done" } else { "dropped" })?;
+            Ok(Reply::new(if verb == "done" { "Marked done." } else { "Dropped." }, json!({"id": id})))
+        }
+        _ => Err(USE.to_string()),
+    }
+}
+
+/// `--metric "<label>=<value> <unit> [before=<n>]"`.
+fn parse_metric(text: &str) -> Result<goals::Metric, String> {
+    let bad = || format!("A number is written \"<label>=<value> <unit> [before=<n>]\", for example \"Hours saved=120 hours before=200\"; got {text:?}.");
+    let (label, rest) = text.split_once('=').ok_or_else(bad)?;
+    let mut words = rest.split_whitespace();
+    let value: f64 = words.next().and_then(|v| v.parse().ok()).ok_or_else(bad)?;
+    let (mut unit, mut before) = (Vec::new(), None);
+    for word in words {
+        match word.strip_prefix("before=") {
+            Some(n) => before = Some(n.parse::<f64>().map_err(|_| bad())?),
+            None => unit.push(word),
+        }
+    }
+    Ok(goals::Metric { label: label.trim().to_string(), value, unit: unit.join(" "), before, note: String::new() })
+}
+
+fn cmd_achievement(ctx: &Ctx, a: &Args) -> Result<Reply, String> {
+    const USE: &str = "Use: unpack achievement draft --title \"<one line>\" --summary \"<2-3 sentences>\" [--goal <g>] [--problem ...] [--did \"<line>\"]... [--result ...] [--helped ...] [--metric \"<label>=<value> <unit> [before=<n>]\"]... [--link \"<title> | <url>\"]... [--from date] [--to date] | unpack achievement import <file.json> [--keep]";
+    match a.pos.get(1).map(String::as_str) {
+        Some("draft") => {
+            let goal_id = a.flag("goal").map(|g| goals::find_goal(ctx.conn, g)).transpose()?;
+            let metrics = a.all("metric").into_iter().map(parse_metric).collect::<Result<Vec<_>, _>>()?;
+            let links = a
+                .all("link")
+                .into_iter()
+                .map(|l| match l.split_once('|') {
+                    Some((title, url)) => goals::EvidenceLink { title: title.trim().to_string(), url: url.trim().to_string() },
+                    None => goals::EvidenceLink { title: String::new(), url: l.trim().to_string() },
+                })
+                .collect();
+            let input = goals::AchievementInput {
+                id: None,
+                goal_id,
+                title: a.flag("title").ok_or("Give the title: --title \"<one line>\".")?.to_string(),
+                summary: a.flag("summary").unwrap_or("").to_string(),
+                background: a.flag("problem").unwrap_or("").to_string(),
+                did: a.all("did").join("\n"),
+                value: a.flag("result").unwrap_or("").to_string(),
+                helped: a.flag("helped").unwrap_or("").to_string(),
+                metrics,
+                links,
+                started_on: a.flag("from").map(String::from),
+                happened_on: a.flag("to").unwrap_or("").to_string(),
+            };
+            let id = goals::draft_achievement(ctx.conn, &input, "suggested")?;
+            Ok(Reply::new("Drafted. The owner keeps or drops it on the Achievements screen.", json!({"id": id})))
+        }
+        Some("import") => {
+            let path = a.at(2, "the file to import")?;
+            let text = std::fs::read_to_string(ctx.cwd.join(path)).map_err(|e| format!("Could not read {path}: {e}"))?;
+            let status = if a.has("keep") { "kept" } else { "suggested" };
+            let n = goals::import_achievements(ctx.conn, text.trim_start_matches('\u{feff}'), status)?;
+            Ok(Reply::new(format!("Imported {n} ({status})."), json!({"count": n, "status": status})))
+        }
+        _ => Err(USE.to_string()),
+    }
 }
 
 // ---- what the front desk writes ----
@@ -1094,6 +1219,14 @@ fn cmd_open(ctx: &Ctx, a: &Args) -> Result<Reply, String> {
         Opened::Started { fresh: false } => "Started; it carries on its last conversation.",
     };
     Ok(Reply::new(text, json!({"task": rec.slug})))
+}
+
+/// Moves the task's open session to another login, in place. Takes up to a few minutes while Claude Code copies the conversation.
+fn cmd_account(ctx: &Ctx, a: &Args) -> Result<Reply, String> {
+    let rec = store::resolve_task(ctx.conn, a.at(1, "the task")?)?;
+    let to = a.flag("to").ok_or("Say which login: --to <login>.")?;
+    let text = crate::record::switch::switch_account(ctx.conn, ctx.herdr, &ctx.data_dir, &rec.task.id, to, chrono::Utc::now())?;
+    Ok(Reply::new(text.clone(), json!({"task": rec.slug, "outcome": text})))
 }
 
 fn cmd_park(ctx: &Ctx, a: &Args) -> Result<Reply, String> {

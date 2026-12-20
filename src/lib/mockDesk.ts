@@ -9,6 +9,7 @@ import type {
   DeskEvent,
   DeskTask,
   Achievement,
+  Goal,
   Home,
   HomeTask,
   Schedule,
@@ -257,24 +258,33 @@ export function makeRecord(mk: (title: string, over?: Partial<Task>) => Task, ta
 
   // Things the front desks hand over: a suggested task, achievements, and when Check for updates last ran.
   const day = (back: number) => new Date(Date.now() - back * 86_400_000).toISOString().slice(0, 10);
-  const achievement = (r: Rec, over: Partial<Achievement>): Achievement => ({
+  const achievement = (over: Partial<Achievement>): Achievement => ({
     id: nid("ach"),
-    task_id: r.task.id,
-    slug: r.slug,
-    task_title: r.task.title,
-    space: r.space,
+    goal_id: null,
+    goal_title: null,
     title: "",
+    summary: "",
     background: "",
+    did: "",
     value: "",
+    helped: "",
+    metrics: [],
+    links: [],
+    started_on: null,
     happened_on: day(1),
     status: "kept",
-    files: r.files.slice(0, 5),
-    messages: r.entries.filter((e) => e.source).length,
+    tasks: [],
     ...over,
   });
+  const taskRef = (r: Rec) => ({ slug: r.slug, title: r.task.title });
   const pricing = records.find((r) => r.slug.startsWith("pricing"))!;
   const keys = records.find((r) => r.slug.startsWith("rotate"))!;
   const tracking = records.find((r) => r.slug.startsWith("error-tracking"))!;
+  const goalTask = (r: Rec) => ({ slug: r.slug, title: r.task.title, status: r.task.status });
+  const goals: Goal[] = [
+    { id: nid("goal"), title: "Atlas data move", aim: "Get the Atlas export into the new database, with checks the team trusts.", state: "active", started_on: day(12), finished_on: null, tasks: [goalTask(importer)], wins: 2 },
+    { id: nid("goal"), title: "Beacon status dashboard", aim: "One page the on-call person can read in ten seconds.", state: "suggested", started_on: day(1), finished_on: null, tasks: [goalTask(alerts)], wins: 0 },
+  ];
   const extra = {
     lastChecked: ago(95) as string | null,
     /** Filled by mockSchedules. */
@@ -290,11 +300,60 @@ export function makeRecord(mk: (title: string, over?: Partial<Task>) => Task, ta
         created_at: ago(40),
       },
     ] as Suggestion[],
+    goals,
     achievements: [
-      achievement(keys, { title: "Rotated every old access key in one day", background: "Some keys were more than 90 days old and nobody owned the job.", value: "No key is older than 90 days now, and the log shows who changed what.", happened_on: day(2) }),
-      achievement(tracking, { title: "Error tracking live in staging", background: "Errors in the Go services were found only when a customer called.", value: "Every error now reaches the on-call channel in under a minute.", happened_on: day(9), messages: 2 }),
-      achievement(pricing, { title: "Pricing proposal cut from five tiers to three", background: "The first draft was long and hard to compare.", value: "Alex Morgan can read it in one sitting and decide.", happened_on: day(21), files: [], messages: 1 }),
-      achievement(importer, { title: "Atlas importer reads CSV and JSON", background: "The Atlas export had no way into the new database.", value: "1,180 rows pass the checks and the 14 odd ones are listed.", happened_on: day(0), status: "suggested", messages: 1 }),
+      achievement({
+        title: "Rotated every old access key in one day",
+        summary: "Some access keys were more than 90 days old and nobody owned the job. All of them were replaced in one day, and the log shows who changed what.",
+        background: "Some keys were more than 90 days old and nobody owned the job.",
+        did: "Listed every key and its age\nReplaced the old ones, one service at a time\nSwitched the old keys off and wrote the log",
+        value: "No key is older than 90 days now, and the log shows who changed what.",
+        helped: "The cloud team and the security reviewers",
+        metrics: [
+          { label: "Keys replaced", value: 38, unit: "keys", before: null, note: "All of them in one day" },
+          { label: "Oldest key", value: 12, unit: "days old", before: 212, note: "" },
+        ],
+        links: [{ title: "Rotation log", url: "https://example.com/cloud/key-rotation-log" }],
+        started_on: day(5),
+        happened_on: day(2),
+        tasks: [taskRef(keys)],
+      }),
+      achievement({
+        title: "Error tracking live in staging",
+        summary: "Errors in the Go services were found only when a customer called. Every error now reaches the on-call channel within a minute.",
+        background: "Errors in the Go services were found only when a customer called.",
+        did: "Added error tracking to each Go service\nTagged every release so an error points to its build\nSent ten test errors and timed each one",
+        value: "Every error now reaches the on-call channel in under a minute.",
+        helped: "The on-call team",
+        metrics: [{ label: "Time to see an error", value: 1, unit: "minutes", before: 240, note: "Before: when a customer called" }],
+        started_on: day(14),
+        happened_on: day(9),
+        tasks: [taskRef(tracking)],
+      }),
+      achievement({
+        title: "Pricing proposal cut from five tiers to three",
+        summary: "The first draft was long and hard to compare. The short version can be read in one sitting.",
+        background: "The first draft was long and hard to compare.",
+        did: "Merged the two middle tiers\nWrote one table instead of five",
+        value: "Alex Morgan can read it in one sitting and decide.",
+        helped: "Alex Morgan",
+        started_on: day(24),
+        happened_on: day(21),
+        tasks: [taskRef(pricing)],
+      }),
+      achievement({
+        title: "Atlas importer reads CSV and JSON",
+        summary: "The Atlas export had no way into the new database. The importer now reads the two main formats and lists the rows it could not use.",
+        background: "The Atlas export had no way into the new database.",
+        did: "Built readers for CSV and JSON\nListed the 14 rows with no date for a decision",
+        value: "1,180 rows pass the checks and the 14 odd ones are listed.",
+        helped: "The data team",
+        metrics: [{ label: "Rows passing the checks", value: 1180, unit: "rows", before: null, note: "" }],
+        started_on: day(3),
+        happened_on: day(0),
+        status: "suggested",
+        tasks: [taskRef(importer)],
+      }),
     ] as Achievement[],
   };
   const changed = () => mockEmitter.emit("record-changed", null);
@@ -359,6 +418,14 @@ export function makeRecord(mk: (title: string, over?: Partial<Task>) => Task, ta
     return out;
   };
 
+  const switchOne = (r: Rec, live: SessionInfo, account: string): string => {
+    if (live.account === account) return `Already on ${account || "standard"}.`;
+    if (r.session === "working" || r.session === "starting") throw "It is working; switch when it is idle.";
+    live.account = account;
+    changed();
+    return `Moved ${r.task.title} to ${account || "standard"}.`;
+  };
+
   return {
     records,
     find,
@@ -398,7 +465,7 @@ export function makeRecord(mk: (title: string, over?: Partial<Task>) => Task, ta
         herdr_up: true,
         last_checked: extra.lastChecked,
         suggestions: extra.suggestions.slice(),
-        achievements_waiting: extra.achievements.filter((a) => a.status === "suggested").length,
+        achievements_waiting: extra.achievements.filter((a) => a.status === "suggested").length + extra.goals.filter((g) => g.state === "suggested").length,
         counts: records.reduce<Record<Life, number>>((c, r) => ((c[lifeOf(r)] += 1), c), { active: 0, waiting: 0, on_hold: 0, done: 0, abandoned: 0, dropped: 0 }),
         archived: records.filter((r) => r.archived).length,
         schedule_suggestions: extra.schedules.filter((s) => s.state === "suggested"),
@@ -444,6 +511,36 @@ export function makeRecord(mk: (title: string, over?: Partial<Task>) => Task, ta
     async recordSeen(entryId: string) {
       drop(entryId);
       changed();
+    },
+    /** Takes Needs you cards off the list; the session keeps working, and a dismissed question is not asked again. */
+    async needsDismiss(entryIds: string[]) {
+      for (const id of entryIds) drop(id);
+      changed();
+    },
+    /** Moves a task's idle session to another login. Returns one plain line. */
+    async taskSwitchAccount(taskId: string, account: string): Promise<string> {
+      await wait(900);
+      const r = find(taskId);
+      if (!r) throw "No task matches that.";
+      const live = r.sessions.find((s) => s.live);
+      if (!live) throw "This task has no open session to move.";
+      return switchOne(r, live, account);
+    },
+    /** Moves every idle session that is on another login. One line each. */
+    async sessionsSwitchAll(account: string): Promise<string[]> {
+      await wait(1200);
+      const out: string[] = [];
+      for (const r of records) {
+        const live = r.sessions.find((s) => s.live);
+        if (!live || live.account === account) continue;
+        try {
+          out.push(switchOne(r, live, account));
+        } catch (e) {
+          out.push(`${r.task.title}: ${String(e)}`);
+        }
+      }
+      if (out.length === 0) out.push("No idle session is on another login.");
+      return out;
     },
     async recordOverview(): Promise<OverviewTask[]> {
       await wait();
@@ -757,6 +854,15 @@ export function makeDeskApi(record: MockRecord) {
         const u: UpdateBody = { task_id: record.find("atlas-importer")?.task.id ?? "", slug: "atlas-importer", space: "Platform", title: "Atlas importer", entry_id: e?.id ?? nid("e"), entry_kind: "report", body };
         push(id, "update", u);
       });
+    },
+    async deskSetAccount(id: string, account: string): Promise<Desk> {
+      await wait(200);
+      const d = desks.find((x) => x.id === id);
+      if (!d) throw "That front desk is closed.";
+      if (d.state === "working") throw "Wait until the front desk finishes, then switch.";
+      if (d.in_terminal) throw "Close it in Herdr first.";
+      d.account = account;
+      return { ...d, tasks: record.deskTasks(DESK_TASKS[d.id] ?? []) };
     },
     async deskTerminal(id: string, open: boolean) {
       await wait(120);

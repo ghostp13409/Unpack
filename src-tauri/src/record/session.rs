@@ -161,11 +161,16 @@ pub fn cli_home(exe: &Path, is_app: bool) -> (Option<std::path::PathBuf>, String
     (Some(folder.to_path_buf()), exe.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "unpack".to_string()))
 }
 
-pub fn launch_script(rec: &TaskRecord, l: &Launch) -> String {
+/// The name Claude Code shows for a task's session (`-n`).
+pub(crate) fn session_name(rec: &TaskRecord) -> String {
     let space = rec.space.as_ref().map(|s| s.name.as_str()).unwrap_or("General");
     // Windows PowerShell drops double quotes, and a backslash at the end swallows the closing one, when it hands this to a program.
     let name = format!("{space} - {}", rec.task.title).replace('"', "");
-    let name = name.trim_end_matches('\\');
+    name.trim_end_matches('\\').to_string()
+}
+
+pub fn launch_script(rec: &TaskRecord, l: &Launch) -> String {
+    let name = session_name(rec);
     // UNPACK_RULES tells the unpack command which rules this session was briefed with (see `cli::legacy_session`).
     let mut script = format!("$env:UNPACK_TASK={}; $env:UNPACK_RULES='{}'; ", ps_quote(&rec.task.id), crate::cli::RULES_VERSION);
     if let Some(model) = l.subagent_model.filter(|m| !m.trim().is_empty()) {
@@ -185,7 +190,7 @@ pub fn launch_script(rec: &TaskRecord, l: &Launch) -> String {
         "{} --settings {} -n {} {which} {}",
         l.account_cmd,
         ps_quote(&l.settings_file.display().to_string()),
-        ps_quote(name),
+        ps_quote(&name),
         l.claude_session_id,
     ));
     if !l.quiet {

@@ -3,6 +3,7 @@
 
 use crate::cli::{self, Ctx};
 use crate::models::{Status, Task};
+use crate::record::goals::{self, AchievementInput, AchievementRow, GoalRow};
 use crate::record::herdr::{HSpace, Herdr};
 use crate::record::offers::{self, Suggestion};
 use crate::record::search::RichHit;
@@ -251,6 +252,40 @@ fn recently_done(task: &Task, now: DateTime<Utc>) -> bool {
     DateTime::parse_from_rfc3339(when).is_ok_and(|t| now - t.with_timezone(&Utc) < Duration::days(DONE_SHOWN_DAYS))
 }
 
+/// When a session's stuck card dates from: its last stop.
+fn stuck_since(live: &SessionRow) -> String {
+    live.last_stop_at.clone().or(live.last_active_at.clone()).unwrap_or(live.started_at.clone())
+}
+
+fn dismissed_stuck_key(task_id: &str) -> String {
+    format!("record.dismissed_stuck.{task_id}")
+}
+
+/// The owner dismissed this stuck card, and the session has not stopped again since.
+fn stuck_dismissed(conn: &Connection, task_id: &str, live: &SessionRow) -> bool {
+    crate::record::cfg_get(conn, &dismissed_stuck_key(task_id)).is_some_and(|v| v == stuck_since(live))
+}
+
+/// Dismisses Needs you cards: questions, results and guides by entry id, a stuck session by `session:<task id>`.
+/// An id that is not there is ignored.
+pub fn needs_dismiss(conn: &Connection, entry_ids: &[String]) -> Result<(), String> {
+    for id in entry_ids {
+        if let Some(task_id) = id.strip_prefix("session:") {
+            if let Some(live) = store::live_session(conn, task_id)? {
+                crate::record::cfg_set(conn, &dismissed_stuck_key(task_id), &stuck_since(&live))?;
+            }
+        } else if store::get_entry(conn, id)?.is_some() {
+            match store::dismiss_entry(conn, id) {
+                Ok(()) => {}
+                // An answer or a note is not a card; leave it be.
+                Err(e) if e.starts_with("Only a question") => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Asks Herdr once, then builds Home.
 pub fn record_home(conn: &Connection, herdr: &dyn Herdr, now: DateTime<Utc>) -> Result<Home, String> {
     record_home_with(conn, herdr.list(), now)
@@ -275,7 +310,7 @@ pub fn record_home_with(conn: &Connection, herdr_spaces: Result<Vec<HSpace>, Str
         let Some(space) = &rec.space else { continue };
         let id = rec.task.id.clone();
         let blocked = facts.blocked(&id);
-        if blocked && let Some(live) = facts.live.get(&id) {
+        if blocked && let Some(live) = facts.live.get(&id) && !stuck_dismissed(conn, &id, live) {
             stuck.push(NeedsYou {
                 kind: "session".to_string(),
                 entry_id: format!("session:{id}"),
@@ -284,7 +319,7 @@ pub fn record_home_with(conn: &Connection, herdr_spaces: Result<Vec<HSpace>, Str
                 space: space.name.clone(),
                 title: rec.task.title.clone(),
                 body: STUCK_TEXT.to_string(),
-                created_at: live.last_stop_at.clone().or(live.last_active_at.clone()).unwrap_or(live.started_at.clone()),
+                created_at: stuck_since(live),
                 options: Vec::new(),
                 context: None,
                 recommend: None,
@@ -354,7 +389,7 @@ pub fn record_home_with(conn: &Connection, herdr_spaces: Result<Vec<HSpace>, Str
         herdr_up,
         last_checked: crate::record::cfg_get(conn, "record.last_checked"),
         suggestions: offers::open_suggestions(conn)?,
-        achievements_waiting: offers::waiting_achievements(conn)?,
+        achievements_waiting: goals::waiting(conn)?,
         counts,
         archived,
         schedule_suggestions: crate::record::schedules::suggestions(conn)?,
@@ -740,59 +775,33 @@ pub fn record_session(conn: &Connection, herdr: &dyn Herdr, data_dir: &Path, tas
     }
 }
 
+// ---- logins ----
+
+/// Moves the task's open session to another login (see `record::switch`). Returns one plain line.
+pub fn task_switch_account(conn: &Connection, herdr: &dyn Herdr, data_dir: &Path, task_id: &str, account: &str) -> Result<String, String> {
+    crate::record::switch::switch_account(conn, herdr, data_dir, task_id, account, Utc::now())
+}
+
+/// Moves every idle session on another login to `account`, one after the other. One line each.
+pub fn sessions_switch_all(conn: &Connection, herdr: &dyn Herdr, data_dir: &Path, account: &str) -> Result<Vec<String>, String> {
+    crate::record::switch::switch_all(conn, herdr, data_dir, account, Utc::now(), &crate::record::switch::Sleeper)
+}
+
 // ---- search and achievements ----
 
 pub fn record_search(conn: &Connection, query: &str, kinds: &[String], limit: usize) -> Result<Vec<RichHit>, String> {
     crate::record::search::search_rich(conn, query, kinds, limit.clamp(1, 200))
 }
 
+/// What the Achievements screen shows: goals (suggested, active, done lately) and achievements (suggested, kept).
 #[derive(Debug, Clone, Serialize)]
-pub struct Achievement {
-    pub id: String,
-    pub task_id: Option<String>,
-    pub slug: Option<String>,
-    pub task_title: String,
-    pub space: String,
-    pub title: String,
-    pub background: String,
-    pub value: String,
-    pub happened_on: String,
-    pub status: String,
-    /// The task's files, at most five: the proof.
-    pub files: Vec<RecordFile>,
-    /// Messages kept with the task.
-    pub messages: u32,
+pub struct AchievementsPage {
+    pub goals: Vec<GoalRow>,
+    pub achievements: Vec<AchievementRow>,
 }
 
-const PROOF_FILES: usize = 5;
-
-pub fn achievements(conn: &Connection) -> Result<Vec<Achievement>, String> {
-    let mut out = Vec::new();
-    for a in offers::list_achievements(conn)? {
-        let rec = a.task_id.as_deref().and_then(|id| store::resolve_task(conn, id).ok());
-        let (files, messages) = match &rec {
-            Some(rec) => (
-                store::list_files(conn, &rec.task.id)?.into_iter().take(PROOF_FILES).map(record_file).collect(),
-                conn.query_row("SELECT count(DISTINCT source_id) FROM entries WHERE task_id = ?1 AND source_id IS NOT NULL", [&rec.task.id], |r| r.get(0)).map_err(db_err)?,
-            ),
-            None => (Vec::new(), 0),
-        };
-        out.push(Achievement {
-            id: a.id,
-            task_id: rec.as_ref().map(|r| r.task.id.clone()),
-            slug: rec.as_ref().map(|r| r.slug.clone()),
-            task_title: rec.as_ref().map(|r| r.task.title.clone()).unwrap_or_default(),
-            space: rec.and_then(|r| r.space).map(|s| s.name).unwrap_or_default(),
-            title: a.title,
-            background: a.background,
-            value: a.value,
-            happened_on: a.happened_on,
-            status: a.status,
-            files,
-            messages,
-        });
-    }
-    Ok(out)
+pub fn achievements(conn: &Connection) -> Result<AchievementsPage, String> {
+    Ok(AchievementsPage { goals: goals::goals_page(conn)?, achievements: goals::list_achievements(conn)? })
 }
 
 // ---- files ----
@@ -871,6 +880,18 @@ pub mod cmd {
         with_herdr(&state, move |conn, _| super::record_hold(conn, pick_herdr(conn).as_ref(), &task_id, on)).await
     }
 
+    /// Moves a task's open session to another login. Takes up to a few minutes, so it never holds the app's lock.
+    #[tauri::command]
+    pub async fn task_switch_account(state: State<'_, AppState>, task_id: String, account: String) -> CmdResult<String> {
+        with_herdr(&state, move |conn, data_dir| super::task_switch_account(conn, pick_herdr(conn).as_ref(), data_dir, &task_id, &account)).await
+    }
+
+    /// Moves every idle session that is on another login to `account`; one line each.
+    #[tauri::command]
+    pub async fn sessions_switch_all(state: State<'_, AppState>, account: String) -> CmdResult<Vec<String>> {
+        with_herdr(&state, move |conn, data_dir| super::sessions_switch_all(conn, pick_herdr(conn).as_ref(), data_dir, &account)).await
+    }
+
     #[tauri::command]
     pub async fn guide_tick(state: State<'_, AppState>, entry_id: String, index: usize, done: bool) -> CmdResult<()> {
         with_herdr(&state, move |conn, data_dir| super::guide_tick(conn, pick_herdr(conn).as_ref(), data_dir, &entry_id, index, done)).await
@@ -904,26 +925,45 @@ pub mod cmd {
         super::record_seen(&*lock_db(&state.db)?, &entry_id)
     }
 
+    /// Dismisses Needs you cards (one or many). Unknown ids are ignored.
+    #[tauri::command]
+    pub fn needs_dismiss(state: State<'_, AppState>, entry_ids: Vec<String>) -> CmdResult<()> {
+        super::needs_dismiss(&*lock_db(&state.db)?, &entry_ids)
+    }
+
     #[tauri::command]
     pub fn record_search(state: State<'_, AppState>, query: String, kinds: Vec<String>, limit: usize) -> CmdResult<Vec<RichHit>> {
         super::record_search(&*lock_db(&state.db)?, &query, &kinds, limit)
     }
 
     #[tauri::command]
-    pub fn achievements_list(state: State<'_, AppState>) -> CmdResult<Vec<Achievement>> {
+    pub fn achievements_list(state: State<'_, AppState>) -> CmdResult<AchievementsPage> {
         super::achievements(&*lock_db(&state.db)?)
     }
 
+    /// `input.id` empty adds a new achievement (kept at once); otherwise it edits that one.
     #[tauri::command]
-    pub fn achievement_save(state: State<'_, AppState>, id: Option<String>, title: String, background: String, value: String, happened_on: String) -> CmdResult<Achievement> {
+    pub fn achievement_save(state: State<'_, AppState>, input: AchievementInput) -> CmdResult<AchievementRow> {
         let conn = lock_db(&state.db)?;
-        let id = offers::save_achievement(&conn, id.as_deref(), &title, &background, &value, &happened_on)?;
-        super::achievements(&conn)?.into_iter().find(|a| a.id == id).ok_or_else(|| "That achievement is not there any more.".to_string())
+        let id = goals::save_achievement(&conn, &input)?;
+        goals::get_achievement(&conn, &id)
     }
 
     #[tauri::command]
     pub fn achievement_decide(state: State<'_, AppState>, id: String, keep: bool) -> CmdResult<()> {
-        offers::decide_achievement(&*lock_db(&state.db)?, &id, keep)
+        goals::decide_achievement(&*lock_db(&state.db)?, &id, keep)
+    }
+
+    /// A suggested goal becomes active (keep) or dropped.
+    #[tauri::command]
+    pub fn goal_decide(state: State<'_, AppState>, id: String, keep: bool) -> CmdResult<()> {
+        goals::decide_goal(&*lock_db(&state.db)?, &id, keep)
+    }
+
+    #[tauri::command]
+    pub fn goal_set_state(app: State<'_, AppState>, id: String, state: String) -> CmdResult<()> {
+        // The screen sends the goal's new state as `state`, so the app handle has another name.
+        goals::set_goal_state(&*lock_db(&app.db)?, &id, &state)
     }
 
     #[tauri::command]

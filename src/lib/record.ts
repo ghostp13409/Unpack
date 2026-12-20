@@ -1,5 +1,5 @@
 /** Small pure helpers for the record screens (Home, task page). */
-import type { Home, HomeSpace, HomeTask, Life, OverviewTask, SessionState, Status, Task, WorkState } from "./types";
+import type { Home, HomeSpace, HomeTask, Life, NeedsYou, OverviewTask, SessionState, Status, Task, WorkState } from "./types";
 
 export type Tone = "you" | "run" | "park" | "done" | "new" | "idle";
 
@@ -93,6 +93,11 @@ export function lastUpdate(tasks: HomeTask[]): string | null {
 /** What waits for the owner: items, "looks like a task" suggestions and suggested schedules. */
 export function needsYouCount(home: Pick<Home, "needs_you" | "suggestions" | "schedule_suggestions"> | null | undefined): number {
   return home ? home.needs_you.length + home.suggestions.length + (home.schedule_suggestions?.length ?? 0) : 0;
+}
+
+/** Entry ids of the cards that have waited more than a week: what "Clear older than a week" dismisses. */
+export function olderThanAWeek(items: Pick<NeedsYou, "entry_id" | "created_at">[], now: number = Date.now()): string[] {
+  return items.filter((x) => now - Date.parse(x.created_at) > 7 * 86_400_000).map((x) => x.entry_id);
 }
 
 /** "3 things need you" / "1 thing needs you". */

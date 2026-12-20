@@ -216,13 +216,14 @@ pub(crate) fn run(program: std::path::PathBuf, args: &[&str]) -> Result<String, 
 pub(crate) fn run_for(program: std::path::PathBuf, args: &[&str], limit: std::time::Duration) -> Result<String, String> {
     use std::io::Read;
     use std::process::Stdio;
-    let mut child = std::process::Command::new(&program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("{}: {e}", program.display()))?;
+    let mut command = std::process::Command::new(&program);
+    command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flash per call
+    }
+    let mut child = command.spawn().map_err(|e| format!("{}: {e}", program.display()))?;
     // Read both pipes on their own threads so a chatty program cannot fill one and stall.
     let reader = |pipe: Option<Box<dyn Read + Send>>| {
         std::thread::spawn(move || {
@@ -255,9 +256,57 @@ pub(crate) fn run_for(program: std::path::PathBuf, args: &[&str], limit: std::ti
     Err(serde_json::from_str::<serde_json::Value>(&said).ok().and_then(|v| v["error"].as_str().map(String::from)).unwrap_or(said))
 }
 
+/// How long a failed `list` is remembered, so a poll does not start a program every few seconds while Herdr is down.
+pub const DOWN_FOR: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The last failed `list` and when it happened. One per Herdr program kind.
+pub struct DownMemory(std::sync::Mutex<Option<(std::time::Instant, String)>>);
+
+impl Default for DownMemory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DownMemory {
+    pub const fn new() -> DownMemory {
+        DownMemory(std::sync::Mutex::new(None))
+    }
+    /// The remembered error while it is younger than `DOWN_FOR` at `now`.
+    pub fn remembered(&self, now: std::time::Instant) -> Option<String> {
+        let kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        kept.as_ref().filter(|(at, _)| now.saturating_duration_since(*at) < DOWN_FOR).map(|(_, e)| e.clone())
+    }
+    pub fn remember(&self, now: std::time::Instant, error: &str) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some((now, error.to_string()));
+    }
+    pub fn clear(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    /// Runs `ask` unless Herdr was found down a moment ago; keeps the failure, or forgets it on success.
+    pub fn through<T>(&self, ask: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        if let Some(error) = self.remembered(std::time::Instant::now()) {
+            return Err(error);
+        }
+        match ask() {
+            Ok(v) => {
+                self.clear();
+                Ok(v)
+            }
+            Err(e) => {
+                self.remember(std::time::Instant::now(), &e);
+                Err(e)
+            }
+        }
+    }
+}
+
+static APP_DOWN: DownMemory = DownMemory::new();
+
 impl Herdr for HerdrApp {
     fn list(&self) -> Result<Vec<HSpace>, String> {
-        run(self.app()?, &["ls"]).and_then(|text| parse_list(&text)).map_err(|e| format!("{OPEN_HERDR} ({e})"))
+        let program = self.app()?;
+        APP_DOWN.through(|| run(program, &["ls"]).and_then(|text| parse_list(&text)).map_err(|e| format!("{OPEN_HERDR} ({e})")))
     }
     fn new_space(&self, name: &str, folder: &str, tab: &str, argv: &[String]) -> Result<Started, String> {
         parse_started(&self.app_do("space.new", space_new_args(name, folder, tab, argv))?)
@@ -306,6 +355,9 @@ pub(crate) mod fake {
         pub fail_send: Cell<bool>,
         /// What `read` returns for any terminal.
         pub screen: RefCell<String>,
+        /// When a `send` or `keys` call starts with the first text, the screen becomes the second, as a program reacting to it.
+        /// Each one fires once, the first that matches, in the order given.
+        pub triggers: RefCell<Vec<(String, String)>>,
         next: Cell<u32>,
     }
 
@@ -334,6 +386,14 @@ pub(crate) mod fake {
                     t.app = app.map(String::from);
                 }
             }
+        }
+        fn logged(&self, call: String) {
+            let hit = self.triggers.borrow().iter().position(|(on, _)| call.starts_with(on.as_str()));
+            if let Some(i) = hit {
+                let (_, screen) = self.triggers.borrow_mut().remove(i);
+                *self.screen.borrow_mut() = screen;
+            }
+            self.calls.borrow_mut().push(call);
         }
         pub fn called(&self, prefix: &str) -> usize {
             self.calls.borrow().iter().filter(|c| c.starts_with(prefix)).count()
@@ -386,7 +446,7 @@ pub(crate) mod fake {
             if self.fail_send.get() {
                 return Err("Herdr could not reach the terminal".to_string());
             }
-            self.calls.borrow_mut().push(format!("send {terminal} {text}"));
+            self.logged(format!("send {terminal} {text}"));
             Ok(())
         }
         fn forget_on_restart(&self, terminal: &str) -> Result<(), String> {
@@ -401,7 +461,7 @@ pub(crate) mod fake {
         }
         fn keys(&self, terminal: &str, keys: &[&str]) -> Result<(), String> {
             self.up()?;
-            self.calls.borrow_mut().push(format!("keys {terminal} {}", keys.join(" ")));
+            self.logged(format!("keys {terminal} {}", keys.join(" ")));
             Ok(())
         }
     }
@@ -442,6 +502,31 @@ mod tests {
         assert_eq!(parse_started("{\"error\":\"no such space\"}").unwrap_err(), "no such space");
         assert!(parse_started("{\"pane\":\"p9\"}").is_err(), "an answer without a terminal is not a start");
         assert!(parse_started("").is_err());
+    }
+
+    #[test]
+    fn a_failed_list_is_remembered_for_thirty_seconds() {
+        let memory = DownMemory::new();
+        let t0 = std::time::Instant::now();
+        assert_eq!(memory.remembered(t0), None);
+        memory.remember(t0, "Herdr is not running");
+        assert_eq!(memory.remembered(t0 + std::time::Duration::from_secs(29)).as_deref(), Some("Herdr is not running"));
+        assert_eq!(memory.remembered(t0 + DOWN_FOR), None, "forgotten once 30 s have passed");
+        memory.remember(t0, "down");
+        memory.clear();
+        assert_eq!(memory.remembered(t0), None, "a success clears it");
+    }
+
+    #[test]
+    fn a_remembered_failure_spawns_nothing() {
+        let memory = DownMemory::new();
+        let mut asked = 0;
+        assert_eq!(memory.through(|| { asked += 1; Err::<(), _>("down".to_string()) }), Err("down".to_string()));
+        assert_eq!(memory.through(|| { asked += 1; Ok(()) }), Err("down".to_string()));
+        assert_eq!(asked, 1);
+        memory.clear();
+        assert_eq!(memory.through(|| { asked += 1; Ok(()) }), Ok(()));
+        assert_eq!(asked, 2);
     }
 
     #[test]

@@ -154,7 +154,9 @@ fn files_watches_and_config() {
     let id = list.split_whitespace().next().unwrap().to_string();
     ok(&c, &["watch", "done", &id]);
     assert!(ok(&c, &["watch", "list"]).contains("Nothing"));
-    ok(&c, &["achieve", "Importer fixed", "--background", "It dropped rows", "--value", "No lost data"]);
+    assert_eq!(ok(&c, &["achieve", "Importer fixed", "--background", "It dropped rows", "--value", "No lost data"]), "Noted as a win for this task.");
+    let wins: i64 = conn.query_row("SELECT count(*) FROM achievements WHERE status = 'win'", [], |r| r.get(0)).unwrap();
+    assert_eq!(wins, 1);
 
     let desk = ctx(&conn, &h, None);
     ok(&desk, &["config", "set", "record.idle_minutes", "30"]);
@@ -495,6 +497,7 @@ fn suggest_offers_a_task_without_adding_it() {
 fn schedule_suggest_offers_a_schedule_without_running_it() {
     use crate::record::schedules;
     let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
+    conn.execute("DELETE FROM schedules", []).unwrap(); // the "Look for achievements" offer made when the database was first opened
     let mut desk = ctx(&conn, &h, None);
     desk.desk_env = Some("desk-1".to_string());
     let out = ok(&desk, &["schedule", "suggest", "--title", "Morning check", "--daily", "8:30", "--weekdays", "Check", "for", "updates", "on", "every", "task."]);
@@ -886,4 +889,119 @@ fn a_front_desk_keeps_lasting_facts_about_the_owner_and_a_task_session_cannot() 
     let refused = sh(&task, &["profile", "add", "something"]);
     assert!(refused.code != 0 && refused.text.contains("front desk command"), "{}", refused.text);
     assert!(sh(&desk, &["profile"]).text.contains("unpack profile show"));
+}
+
+#[test]
+fn account_moves_a_tasks_idle_session_and_is_not_for_a_session() {
+    let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
+    let c = ctx(&conn, &h, None);
+    ok(&c, &["new", "--space", "Atlas", "--title", "Move the data"]);
+    assert!(sh(&c, &["account", "move-the-data"]).text.contains("--to"));
+    assert!(sh(&c, &["account", "move-the-data", "--to", "b"]).text.contains("no open session"));
+    assert!(sh(&c, &["account", "--help"]).text.contains("unpack account <task> --to <login>"));
+    assert!(ok(&c, &["--help"]).contains("account"), "listed with the other commands");
+    let inside = ctx(&conn, &h, Some("move-the-data"));
+    let refused = sh(&inside, &["account", "move-the-data", "--to", "b"]);
+    assert!(refused.code == 1 && refused.text.contains("front desk command"), "{}", refused.text);
+}
+
+// ---- goals and achievements ----
+
+#[test]
+fn a_goal_is_added_linked_listed_and_finished() {
+    let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
+    let desk = ctx(&conn, &h, None);
+    ok(&desk, &["new", "--space", "Atlas", "--title", "Move the pricing page"]);
+    ok(&desk, &["new", "--space", "Atlas", "--title", "Fix the importer"]);
+    assert_eq!(ok(&desk, &["goal", "list"]), "No goals.");
+    let out = ok(&desk, &["goal", "add", "Atlas move", "--aim", "Customers see prices at once", "--task", "move-the-pricing-page", "--started", "2026-02-01"]);
+    assert!(out.starts_with("Suggested."), "{out}");
+    let json: Value = serde_json::from_str(&ok(&desk, &["goal", "add", "Beacon alerts", "--active", "--json"])).unwrap();
+    assert_eq!(json["state"], "active");
+    assert!(sh(&desk, &["goal", "add", "--aim", "no title"]).code == 1);
+    assert!(sh(&desk, &["goal", "add", "Late", "--task", "no-such-task"]).code == 1, "a goal with an unknown task is not stored half way");
+
+    ok(&desk, &["goal", "link", "atlas", "--task", "fix-the-importer"]);
+    let task = resolve_task(&conn, "fix-the-importer").unwrap();
+    crate::record::goals::add_win(&conn, &task.task.id, "Importer fixed", "It dropped rows", "No lost data").unwrap();
+    let list = ok(&desk, &["goal", "list"]);
+    for part in ["Atlas move (suggested, since 2026-02-01", "1 win", "Aim: Customers see prices at once", "- move-the-pricing-page (todo", "- fix-the-importer", "win (", "Importer fixed (It dropped rows / No lost data)", "Beacon alerts (active"] {
+        assert!(list.contains(part), "{part}: {list}");
+    }
+    assert!(sh(&desk, &["goal", "link", "atlas"]).text.contains("--task"));
+    assert!(sh(&desk, &["goal", "done", "gamma"]).code == 1);
+
+    assert_eq!(ok(&desk, &["goal", "done", "Beacon"]), "Marked done.");
+    assert_eq!(ok(&desk, &["goal", "drop", "atlas move"]), "Dropped.");
+    assert_eq!(ok(&desk, &["goal", "list"]), "No goals.");
+    let all = ok(&desk, &["goal", "list", "--all"]);
+    assert!(all.contains("Beacon alerts (done") && all.contains("finished") && all.contains("Atlas move (dropped"), "{all}");
+    assert!(sh(&desk, &["goal"]).text.contains("unpack goal add"));
+}
+
+#[test]
+fn an_achievement_is_drafted_with_its_numbers_and_links() {
+    let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
+    let desk = ctx(&conn, &h, None);
+    ok(&desk, &["goal", "add", "Atlas move", "--active"]);
+    let out = ok(
+        &desk,
+        &[
+            "achievement", "draft", "--goal", "atlas", "--title", "Atlas moved", "--summary", "No downtime.", "--problem", "Pricing sat on an old server.",
+            "--did", "Moved the pages", "--did", "Checked every link", "--result", "Customers see prices at once", "--helped", "Sales",
+            "--metric", "Hours saved=120 hours before=200", "--metric", "Pages moved=48", "--link", "Dashboard | https://example.org/atlas", "--from", "2026-02-01", "--to", "2026-03-02",
+        ],
+    );
+    assert!(out.starts_with("Drafted."), "{out}");
+    let a = crate::record::goals::list_achievements(&conn).unwrap().remove(0);
+    assert_eq!((a.status.as_str(), a.goal_title.as_deref(), a.did.as_str(), a.started_on.as_deref(), a.happened_on.as_str()), ("suggested", Some("Atlas move"), "Moved the pages\nChecked every link", Some("2026-02-01"), "2026-03-02"));
+    assert_eq!((a.metrics[0].label.as_str(), a.metrics[0].value, a.metrics[0].unit.as_str(), a.metrics[0].before), ("Hours saved", 120.0, "hours", Some(200.0)));
+    assert_eq!((a.metrics[1].value, a.metrics[1].unit.as_str(), a.metrics[1].before), (48.0, "", None));
+    assert_eq!((a.links[0].title.as_str(), a.links[0].url.as_str()), ("Dashboard", "https://example.org/atlas"));
+
+    for bad in [
+        &["achievement", "draft", "--summary", "No title"][..],
+        &["achievement", "draft", "--title", "x", "--metric", "Hours saved"][..],
+        &["achievement", "draft", "--title", "x", "--metric", "Hours saved=lots"][..],
+        &["achievement", "draft", "--title", "x", "--goal", "nothing like it"][..],
+        &["achievement", "draft", "--title", "x", "--to", "March"][..],
+        &["achievement", "nope"][..],
+    ] {
+        assert_eq!(sh(&desk, bad).code, 1, "{bad:?}");
+    }
+    assert_eq!(crate::record::goals::list_achievements(&conn).unwrap().len(), 1, "a refused draft stores nothing");
+}
+
+#[test]
+fn achievements_are_imported_from_a_file_suggested_or_kept() {
+    let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
+    let desk = ctx(&conn, &h, None);
+    let dir = work_folder();
+    std::fs::write(dir.join("a.json"), r#"[{"title": "Atlas moved", "summary": "No downtime."}, {"title": "Beacon alerts", "happened_on": "2026-03-01"}]"#).unwrap();
+    let mut c = ctx(&conn, &h, None);
+    c.cwd = dir.clone();
+    assert_eq!(ok(&c, &["achievement", "import", "a.json"]), "Imported 2 (suggested).");
+    assert_eq!(ok(&c, &["achievement", "import", "a.json", "--keep"]), "Imported 2 (kept).");
+    let all = crate::record::goals::list_achievements(&conn).unwrap();
+    assert_eq!((all.len(), all.iter().filter(|a| a.status == "kept").count()), (4, 2));
+    assert_eq!(sh(&desk, &["achievement", "import", "missing.json"]).code, 1);
+    assert_eq!(sh(&desk, &["achievement", "import"]).code, 1);
+}
+
+#[test]
+fn goal_and_achievement_commands_are_for_the_front_desk_and_the_owner_not_a_session() {
+    let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
+    ok(&ctx(&conn, &h, None), &["new", "--space", "Atlas", "--title", "One thing"]);
+    let session = ctx(&conn, &h, Some("one-thing"));
+    for line in [&["goal", "add", "Atlas move"][..], &["goal", "list"][..], &["achievement", "draft", "--title", "x"][..]] {
+        let refused = sh(&session, line);
+        assert!(refused.code == 1 && refused.text.contains("front desk command"), "{line:?}: {}", refused.text);
+    }
+    assert_eq!(ok(&session, &["achieve", "A small win"]), "Noted as a win for this task.", "a session still notes wins");
+    assert!(sh(&session, &["goal", "--help"]).text.contains("unpack goal add"));
+    assert!(sh(&session, &["achievement", "--help"]).text.contains("unpack achievement draft"));
+    let help = ok(&session, &["--help"]);
+    assert!(help.contains("goal add|list|link|done|drop") && help.contains("achievement draft|import"), "{help}");
+    let desk = Ctx { desk_env: Some("desk-1".to_string()), ..ctx(&conn, &h, None) };
+    assert_eq!(sh(&desk, &["goal", "list"]).code, 0, "a front desk may run them");
 }

@@ -3,6 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "../components/Button";
 import * as api from "../lib/api";
 import type { Settings } from "../lib/types";
+import { hasLoginChoice } from "../lib/profile";
+import { useProfile } from "../store/useProfile";
 import { useStore } from "../store/useStore";
 import { EditorSection, FoldersSection, HowIWorkSection, ImportSection, LoginsSection, SessionsSection, WelcomeAgainSection } from "./ProfileSettings";
 
@@ -11,6 +13,9 @@ export function SettingsView() {
   const loadSettings = useStore((s) => s.loadSettings);
   const probeProvider = useStore((s) => s.probeProvider);
   const setError = useStore((s) => s.setError);
+  // With more than one login, switching between them is everyday use, so the logins sit in plain sight.
+  const profile = useProfile((s) => s.profile);
+  const loginsUp = !!profile && hasLoginChoice(profile);
 
   const [draft, setDraft] = useState<Settings | null>(null);
   const [key, setKey] = useState("");
@@ -292,13 +297,14 @@ export function SettingsView() {
             </div>
           </div>
         </section>
+        {loginsUp && <LoginsSection />}
         <WelcomeAgainSection />
 
         <details className="settings-more">
           <summary>More</summary>
           <FoldersSection />
           <EditorSection />
-          <LoginsSection />
+          {!loginsUp && <LoginsSection />}
         </details>
       </div>
     </div>

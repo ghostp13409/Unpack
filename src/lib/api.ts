@@ -1,12 +1,15 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import type {
   Achievement,
+  AchievementInput,
+  AchievementsPage,
   Capture,
   CaptureSummary,
   Change,
   Desk,
   DeskEvent,
   FileView,
+  GoalState,
   Home,
   ImportCandidate,
   ImportDone,
@@ -83,9 +86,14 @@ const MOCK_MAP: Record<string, MockFn> = {
   suggestion_decide: (m, a) => m.suggestionDecide(a.id as string, a.add as boolean),
   record_search: (m, a) => m.recordSearch(a.query as string, a.kinds as string[], a.limit as number),
   achievements_list: (m) => m.achievementsList(),
-  achievement_save: (m, a) =>
-    m.achievementSave(a.id as string | null, a.title as string, a.background as string, a.value as string, a.happenedOn as string),
+  achievement_save: (m, a) => m.achievementSave(a.input as AchievementInput),
   achievement_decide: (m, a) => m.achievementDecide(a.id as string, a.keep as boolean),
+  goal_decide: (m, a) => m.goalDecide(a.id as string, a.keep as boolean),
+  goal_set_state: (m, a) => m.goalSetState(a.id as string, a.state as GoalState),
+  needs_dismiss: (m, a) => m.needsDismiss(a.entryIds as string[]),
+  task_switch_account: (m, a) => m.taskSwitchAccount(a.taskId as string, a.account as string),
+  sessions_switch_all: (m, a) => m.sessionsSwitchAll(a.account as string),
+  desk_set_account: (m, a) => m.deskSetAccount(a.deskId as string, a.account as string),
   read_file: (m, a) => m.readFile(a.path as string, a.taskId as string | undefined),
   open_in: (m, a) => m.openIn(a.path as string, a.how as OpenIn),
   record_tell: (m, a) => m.recordTell(a.taskId as string, a.text as string),
@@ -154,10 +162,19 @@ export const recordSession = (taskId: string, action: SessionAction, sessionId?:
 /** Adds the suggested task (returns its slug) or dismisses it (returns null). */
 export const suggestionDecide = (id: string, add: boolean) => invoke<string | null>("suggestion_decide", { id, add });
 export const recordSearch = (query: string, kinds: string[], limit: number) => invoke<SearchHit[]>("record_search", { query, kinds, limit });
-export const achievementsList = () => invoke<Achievement[]>("achievements_list");
-export const achievementSave = (id: string | null, title: string, background: string, value: string, happenedOn: string) =>
-  invoke<Achievement>("achievement_save", { id, title, background, value, happenedOn });
+export const achievementsList = () => invoke<AchievementsPage>("achievements_list");
+/** input.id null adds a new achievement (kept at once); otherwise it updates that one. */
+export const achievementSave = (input: AchievementInput) => invoke<Achievement>("achievement_save", { input });
 export const achievementDecide = (id: string, keep: boolean) => invoke<void>("achievement_decide", { id, keep });
+/** A suggested goal becomes active (keep) or dropped. */
+export const goalDecide = (id: string, keep: boolean) => invoke<void>("goal_decide", { id, keep });
+export const goalSetState = (id: string, state: GoalState) => invoke<void>("goal_set_state", { id, state });
+/** Takes these Needs you cards off the list (a question, result, guide or stuck card). */
+export const needsDismiss = (entryIds: string[]) => invoke<void>("needs_dismiss", { entryIds });
+/** Moves a task's idle session to another login; returns one plain line about what happened. */
+export const taskSwitchAccount = (taskId: string, account: string) => invoke<string>("task_switch_account", { taskId, account });
+/** Moves every idle session to another login; one line each. */
+export const sessionsSwitchAll = (account: string) => invoke<string[]>("sessions_switch_all", { account });
 /** `taskId` lets a path that is not full be looked for in that task's folders. */
 export const readFile = (path: string, taskId?: string) => invoke<FileView>("read_file", { path, taskId });
 export const openIn = (path: string, how: OpenIn) => invoke<void>("open_in", { path, how });
@@ -201,6 +218,8 @@ export const deskPermission = (id: string, decision: PermissionDecision) => invo
 export const deskSeen = (id: string) => invoke<void>("desk_seen", { id });
 /** Opens the front desk in a Herdr tab (`open`), or brings it back to the chat here. */
 export const deskTerminal = (id: string, open: boolean) => invoke<void>("desk_terminal", { id, open });
+/** Moves a front desk to another login ("" = the standard one). Refused while it works or is open in Herdr. */
+export const deskSetAccount = (deskId: string, account: string) => invoke<Desk>("desk_set_account", { deskId, account });
 
 /** Subscribes to a Tauri event inside the app, or to the mock's emitter in a browser. Returns an unsubscribe function. */
 function subscribe<T>(event: "desk-event" | "record-changed", cb: (payload: T) => void): () => void {

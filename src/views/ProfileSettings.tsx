@@ -4,7 +4,8 @@ import { Button } from "../components/Button";
 import { CommitText } from "../components/CommitText";
 import { FolderField } from "../components/FolderField";
 import { TerminalLines } from "../components/TerminalLines";
-import { fixDefault, OWNER_NOTES_MAX, rowIsEmpty, validateLogins, type LoginRow } from "../lib/profile";
+import * as api from "../lib/api";
+import { fixDefault, hasLoginChoice, loginOptions, OWNER_NOTES_MAX, rowIsEmpty, validateLogins, type LoginRow } from "../lib/profile";
 import type { Profile } from "../lib/types";
 import { useProfile } from "../store/useProfile";
 import { useStore } from "../store/useStore";
@@ -156,6 +157,54 @@ export function EditorSection() {
   );
 }
 
+/** "Move idle sessions to [login] [Move]": every open session that is idle and on another login. */
+function MoveSessions({ profile }: { profile: Profile }) {
+  const options = loginOptions(profile);
+  const [to, setTo] = useState(options.find((o) => o.value === profile.account_default)?.value ?? options[0]?.value ?? "");
+  const [busy, setBusy] = useState(false);
+  const [lines, setLines] = useState<string[]>([]);
+  if (!hasLoginChoice(profile)) return null;
+  const move = async () => {
+    setBusy(true);
+    setLines(["Switching…"]);
+    try {
+      setLines(await api.sessionsSwitchAll(to));
+    } catch (e) {
+      setLines([]);
+      useStore.getState().setError(api.errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="st-move">
+      <div className="inline wrap st-actions">
+        <label className="st-default">
+          Move idle sessions to
+          <select className="select select-sm" aria-label="Move idle sessions to" value={to} disabled={busy} onChange={(e) => setTo(e.target.value)}>
+            {options.map((o) => (
+              <option key={o.value || "standard"} value={o.value}>
+                {o.label.replace(" (default)", "")}
+              </option>
+            ))}
+          </select>
+        </label>
+        <Button size="sm" onClick={() => void move()} disabled={busy}>
+          Move
+        </Button>
+      </div>
+      <div className="hint st-hint">Sessions that are working are left alone. Each one is closed and reopened on that login with its conversation.</div>
+      {lines.length > 0 && (
+        <ul className="st-move-lines" role="status">
+          {lines.map((l, i) => (
+            <li key={i}>{l}</li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 const toRows = (p: Profile): LoginRow[] => p.accounts.map((a) => ({ ...a }));
 
 export function LoginsSection() {
@@ -246,6 +295,7 @@ export function LoginsSection() {
         {saved && <span className="ok-text">Saved.</span>}
       </div>
       <div className="hint st-hint">Leave the command empty to use the claude command, and the config folder empty to use the default Claude folder.</div>
+      <MoveSessions profile={p.profile} />
       {errors.length > 0 && (
         <div className="error" role="alert">
           {errors.map((e) => (

@@ -1,182 +1,140 @@
 import { Check, Copy, Plus, Search } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { AchievementSheet, newInput } from "../components/AchievementSheet";
 import { Button } from "../components/Button";
-import { FileChip } from "../components/FileChip";
-import { dayMonth, todayISO } from "../lib/dates";
-import { groupByMonth, proofLine, reviewText } from "../lib/achievements";
+import { dayMonth } from "../lib/dates";
+import { dateRange, groupByMonth, inputFrom, metricChip, reviewText } from "../lib/achievements";
 import { LOOK_FOR_ACHIEVEMENTS } from "../lib/record";
-import type { Achievement } from "../lib/types";
+import type { Achievement, AchievementInput, Goal } from "../lib/types";
 import { useAchievements } from "../store/useAchievements";
 import { useDesks } from "../store/useDesks";
 import { useRecord } from "../store/useRecord";
+import { AchievementDetail } from "./AchievementDetail";
 
-interface Draft {
-  title: string;
-  background: string;
-  value: string;
-  date: string;
+/** The tasks of a big piece of work, each one opens its page. */
+function GoalTasks({ goal }: { goal: Goal }) {
+  const openTask = useRecord((s) => s.openTask);
+  if (goal.tasks.length === 0) return null;
+  return (
+    <span className="ach-goal-tasks">
+      {goal.tasks.map((t) => (
+        <button key={t.slug} className="ach-link" onClick={() => openTask(t.slug)} title="Open the task">
+          {t.title}
+        </button>
+      ))}
+    </span>
+  );
 }
 
-function Form({ initial, submitLabel, onSave, onCancel }: { initial: Draft; submitLabel: string; onSave: (d: Draft) => Promise<boolean>; onCancel: () => void }) {
-  const [d, setD] = useState(initial);
-  const [busy, setBusy] = useState(false);
-  const set = (k: keyof Draft) => (e: { target: { value: string } }) => setD({ ...d, [k]: e.target.value });
-  const ok = d.title.trim() !== "" && d.date !== "";
-  const save = async () => {
-    if (!ok || busy) return;
-    setBusy(true);
-    const saved = await onSave(d);
-    setBusy(false);
-    if (saved) onCancel();
-  };
+function SuggestedGoal({ goal }: { goal: Goal }) {
+  const decide = useAchievements((s) => s.decideGoal);
   return (
-    <form
-      className="ach-form"
-      onSubmit={(e) => {
-        e.preventDefault();
-        void save();
-      }}
-    >
-      <label>
-        <span className="ach-k">Title</span>
-        <input className="input" value={d.title} onChange={set("title")} autoFocus placeholder="What was achieved" />
-      </label>
-      <label>
-        <span className="ach-k">Background</span>
-        <textarea className="input" rows={2} value={d.background} onChange={set("background")} placeholder="What was the situation?" />
-      </label>
-      <label>
-        <span className="ach-k">Value</span>
-        <textarea className="input" rows={2} value={d.value} onChange={set("value")} placeholder="What did it change?" />
-      </label>
-      <label className="ach-date">
-        <span className="ach-k">Date</span>
-        <input className="input" type="date" value={d.date} onChange={set("date")} />
-      </label>
-      <div className="ach-form-actions">
-        <Button type="submit" variant="primary" size="sm" disabled={!ok || busy}>
-          {submitLabel}
+    <div className="ach">
+      <div className="ach-title">{goal.title}</div>
+      {goal.aim && <p>{goal.aim}</p>}
+      <div className="ach-foot">
+        <span className="ach-where">Started {dayMonth(goal.started_on)}</span>
+        <GoalTasks goal={goal} />
+        <span className="grow" />
+        <Button size="sm" variant="primary" onClick={() => void decide(goal.id, true)}>
+          Keep
         </Button>
-        <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
-          Cancel
+        <Button size="sm" onClick={() => void decide(goal.id, false)}>
+          Drop
         </Button>
       </div>
-    </form>
+    </div>
   );
 }
 
-function Rows({ a }: { a: Achievement }) {
+function ActiveGoal({ goal, onFinished }: { goal: Goal; onFinished: () => void }) {
+  const setState = useAchievements((s) => s.setGoalState);
+  const n = goal.tasks.length;
   return (
-    <>
-      <div className="ach-title">{a.title}</div>
-      {a.background && (
-        <p>
-          <span className="ach-k">Background</span>
-          {a.background}
-        </p>
-      )}
-      {a.value && (
-        <p>
-          <span className="ach-k">Value</span>
-          {a.value}
-        </p>
-      )}
-    </>
+    <div className="ach">
+      <div className="ach-title">{goal.title}</div>
+      {goal.aim && <p>{goal.aim}</p>}
+      <div className="ach-foot">
+        <span className="ach-where">
+          Started {dayMonth(goal.started_on)} · {n === 1 ? "1 task" : `${n} tasks`}
+        </span>
+        <GoalTasks goal={goal} />
+        <span className="grow" />
+        <Button
+          size="sm"
+          onClick={() => {
+            void setState(goal.id, "done");
+            onFinished();
+          }}
+          title="Marks this piece of work as finished. A draft achievement comes at the next look."
+        >
+          Finished
+        </Button>
+      </div>
+    </div>
   );
 }
 
-function Suggested({ a }: { a: Achievement }) {
+function Chips({ a }: { a: Achievement }) {
+  if (a.metrics.length === 0) return null;
+  return (
+    <span className="ach-chips">
+      {a.metrics.slice(0, 3).map((m, i) => (
+        <span key={i} className="chip ach-chip" title={m.label}>
+          {metricChip(m)}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+function ToReview({ a, onEdit }: { a: Achievement; onEdit: () => void }) {
   const decide = useAchievements((s) => s.decide);
   return (
     <div className="ach">
-      <Rows a={a} />
+      <div className="ach-title">{a.title}</div>
+      {a.summary && <p className="ach-clip">{a.summary}</p>}
       <div className="ach-foot">
-        <span className="ach-where">{[a.space, dayMonth(a.happened_on)].filter(Boolean).join(" · ")}</span>
+        <span className="ach-where">{[dateRange(a), a.goal_title].filter(Boolean).join(" · ")}</span>
+        <Chips a={a} />
         <span className="grow" />
         <Button size="sm" variant="primary" onClick={() => void decide(a.id, true)}>
           Keep
         </Button>
+        <Button size="sm" onClick={onEdit}>
+          Edit
+        </Button>
         <Button size="sm" onClick={() => void decide(a.id, false)}>
-          Not an achievement
+          Drop
         </Button>
       </div>
     </div>
   );
 }
 
-function Kept({ a }: { a: Achievement }) {
-  const save = useAchievements((s) => s.save);
-  const decide = useAchievements((s) => s.decide);
-  const openTask = useRecord((s) => s.openTask);
-  const [editing, setEditing] = useState(false);
-  const [confirm, setConfirm] = useState(false);
-  const proof = proofLine(a);
-  const taskRef = a.task_id ?? a.slug;
-
-  if (editing) {
-    return (
-      <div className="ach">
-        <Form
-          initial={{ title: a.title, background: a.background, value: a.value, date: a.happened_on }}
-          submitLabel="Save"
-          onSave={(d) => save(a.id, d.title, d.background, d.value, d.date)}
-          onCancel={() => setEditing(false)}
-        />
-      </div>
-    );
-  }
+/** A kept achievement as a card. Click it for the detail. */
+function Card({ a, onOpen }: { a: Achievement; onOpen: () => void }) {
   return (
-    <div className="ach">
-      <Rows a={a} />
-      {a.files.length > 0 && (
-        <div className="ach-files">
-          {a.files.map((f) => (
-            <FileChip key={f.id} path={f.path} />
-          ))}
-        </div>
-      )}
-      <div className="ach-foot">
-        <span className="ach-where">{[a.space, dayMonth(a.happened_on)].filter(Boolean).join(" · ")}</span>
-        {taskRef && a.task_title && (
-          <button className="ach-link" onClick={() => openTask(taskRef)} title="Open the task">
-            {a.task_title}
-          </button>
-        )}
-        {proof && <span>{proof}</span>}
-        <span className="grow" />
-        {confirm ? (
-          <span className="ach-confirm" role="group" aria-label="Remove this achievement">
-            <span>Remove it?</span>
-            <Button size="sm" variant="primary" onClick={() => void decide(a.id, false)}>
-              Remove
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => setConfirm(false)}>
-              Keep it
-            </Button>
-          </span>
-        ) : (
-          <>
-            <button className="ach-link" onClick={() => setEditing(true)}>
-              Edit
-            </button>
-            <button className="ach-link" onClick={() => setConfirm(true)}>
-              Remove
-            </button>
-          </>
-        )}
-      </div>
-    </div>
+    <button className="ach ach-card" onClick={onOpen}>
+      <span className="ach-title">{a.title}</span>
+      <span className="ach-where">{[dateRange(a), a.goal_title].filter(Boolean).join(" · ")}</span>
+      {a.summary && <span className="ach-clip">{a.summary}</span>}
+      <Chips a={a} />
+    </button>
   );
 }
 
 export function AchievementsView() {
   const items = useAchievements((s) => s.items);
+  const goals = useAchievements((s) => s.goals);
   const loaded = useAchievements((s) => s.loaded);
   const load = useAchievements((s) => s.load);
   const save = useAchievements((s) => s.save);
   const sendToLatest = useDesks((s) => s.sendToLatest);
-  const [adding, setAdding] = useState(false);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<{ input: AchievementInput; goalTitle: string | null } | null>(null);
   const [copied, setCopied] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
     void load();
@@ -187,9 +145,12 @@ export function AchievementsView() {
     return () => clearTimeout(t);
   }, [copied]);
 
-  const suggested = useMemo(() => items.filter((a) => a.status === "suggested").sort((a, b) => b.happened_on.localeCompare(a.happened_on)), [items]);
+  const suggestedGoals = useMemo(() => goals.filter((g) => g.state === "suggested"), [goals]);
+  const activeGoals = useMemo(() => goals.filter((g) => g.state === "active"), [goals]);
+  const toReview = useMemo(() => items.filter((a) => a.status === "suggested").sort((a, b) => b.happened_on.localeCompare(a.happened_on)), [items]);
   const groups = useMemo(() => groupByMonth(items.filter((a) => a.status === "kept")), [items]);
   const keptCount = groups.reduce((n, g) => n + g.items.length, 0);
+  const open = openId ? (items.find((a) => a.id === openId && a.status === "kept") ?? null) : null;
 
   const copy = async () => {
     try {
@@ -200,71 +161,116 @@ export function AchievementsView() {
     }
   };
 
+  const sheet = editing && (
+    <AchievementSheet
+      key={editing.input.id ?? "new"}
+      initial={editing.input}
+      goals={goals}
+      goalTitle={editing.goalTitle}
+      submitLabel={editing.input.id ? "Save" : "Add"}
+      onSave={save}
+      onClose={() => setEditing(null)}
+    />
+  );
+  const edit = (a: Achievement) => setEditing({ input: inputFrom(a), goalTitle: a.goal_title });
+
+  if (open) {
+    return (
+      <>
+        <AchievementDetail a={open} onBack={() => setOpenId(null)} onEdit={() => edit(open)} />
+        {sheet}
+      </>
+    );
+  }
+
   return (
     <div className="page stable">
       <div className="page-inner">
         <header className="page-header">
           <div className="grow">
             <h1>Achievements</h1>
-            <div className="page-sub">Things worth remembering, with the proof. Yours to edit.</div>
+            <div className="page-sub">Results you can show in a review.</div>
           </div>
           <div className="ach-buttons">
             <Button onClick={() => void copy()} disabled={keptCount === 0} title="Copies the kept achievements as plain text, by month">
-              {copied ? <Check size={14} /> : <Copy size={14} />} {copied ? "Copied" : "Copy for a review"}
+              {copied ? <Check size={14} /> : <Copy size={14} />} {copied ? "Copied" : "Copy all for a review"}
             </Button>
-            <Button onClick={() => setAdding((v) => !v)} aria-expanded={adding}>
+            <Button onClick={() => setEditing({ input: newInput(), goalTitle: null })}>
               <Plus size={14} /> Add
             </Button>
-            <Button onClick={() => void sendToLatest(LOOK_FOR_ACHIEVEMENTS)} title="Ask a front desk to look through your tasks for more">
+            <Button onClick={() => void sendToLatest(LOOK_FOR_ACHIEVEMENTS)} title="Ask a front desk to look through your finished work for more">
               <Search size={14} /> Look for more
             </Button>
           </div>
         </header>
 
-        {adding && (
-          <div className="card ach-add">
-            <div className="ach">
-              <Form
-                initial={{ title: "", background: "", value: "", date: todayISO() }}
-                submitLabel="Add"
-                onSave={(d) => save(null, d.title, d.background, d.value, d.date)}
-                onCancel={() => setAdding(false)}
-              />
-            </div>
+        {notice && (
+          <div className="tp-notice" role="status">
+            {notice}
           </div>
         )}
 
-        {suggested.length > 0 && (
+        {suggestedGoals.length > 0 && (
           <section className="home-section ach-section">
             <div className="home-label">
-              Suggested <span className="home-label-n">· waiting for your yes</span>
+              New big piece of work? <span className="home-label-n">· keep it to follow it, drop it if it is not one</span>
             </div>
             <div className="card">
-              {suggested.map((a) => (
-                <Suggested key={a.id} a={a} />
+              {suggestedGoals.map((g) => (
+                <SuggestedGoal key={g.id} goal={g} />
               ))}
             </div>
           </section>
         )}
 
-        {groups.map((g) => (
-          <section key={g.key} className="home-section ach-section">
-            <div className="home-label">{g.label}</div>
+        {activeGoals.length > 0 && (
+          <section className="home-section ach-section">
+            <div className="home-label">In progress</div>
             <div className="card">
-              {g.items.map((a) => (
-                <Kept key={a.id} a={a} />
+              {activeGoals.map((g) => (
+                <ActiveGoal key={g.id} goal={g} onFinished={() => setNotice(`"${g.title}" is marked finished. A draft achievement comes the next time Look for more runs.`)} />
               ))}
             </div>
           </section>
-        ))}
+        )}
 
-        {loaded && keptCount === 0 && suggested.length === 0 && !adding && (
+        {toReview.length > 0 && (
+          <section className="home-section ach-section">
+            <div className="home-label">
+              To review <span className="home-label-n">· waiting for your yes</span>
+            </div>
+            <div className="card">
+              {toReview.map((a) => (
+                <ToReview key={a.id} a={a} onEdit={() => edit(a)} />
+              ))}
+            </div>
+          </section>
+        )}
+
+        {keptCount > 0 && (
+          <section className="home-section ach-section">
+            <div className="home-label">Achievements</div>
+            {groups.map((g) => (
+              <div key={g.key} className="ach-month">
+                <div className="ach-month-label">{g.label}</div>
+                <div className="card">
+                  {g.items.map((a) => (
+                    <Card key={a.id} a={a} onOpen={() => setOpenId(a.id)} />
+                  ))}
+                </div>
+              </div>
+            ))}
+          </section>
+        )}
+
+        {loaded && keptCount === 0 && toReview.length === 0 && suggestedGoals.length === 0 && activeGoals.length === 0 && (
           <div className="ach-empty">
             <p>Nothing here yet.</p>
-            <p>When a session finishes something worth remembering, it suggests an achievement and it shows up here for your yes. You can also add one yourself, or press “Look for more” and a front desk will go through your tasks.</p>
+            <p>An achievement is a result you can show in a review. When a front desk sees a big piece of work start, it asks you here. When the work is finished, press “Look for more” and it writes the achievement for your yes.</p>
           </div>
         )}
       </div>
+      {sheet}
     </div>
   );
 }

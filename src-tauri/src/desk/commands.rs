@@ -255,6 +255,50 @@ pub async fn desk_terminal(app: AppHandle, state: State<'_, AppState>, host: Sta
     Ok(())
 }
 
+/// What a switch says while the desk is answering.
+pub const SWITCH_BUSY: &str = "Wait until the front desk finishes, then switch.";
+/// What a switch says while the desk is open in Herdr.
+pub const SWITCH_IN_HERDR: &str = "Close it in Herdr first.";
+
+/// Whether the desk may move to another login now: not mid-turn, not open in a Herdr terminal.
+pub fn check_can_switch(run_state: &str, in_terminal: bool) -> Result<(), String> {
+    if run_state == "working" {
+        return Err(SWITCH_BUSY.to_string());
+    }
+    if in_terminal {
+        return Err(SWITCH_IN_HERDR.to_string());
+    }
+    Ok(())
+}
+
+/// Moves a front desk to another login. Its idle process is ended; the next message starts it again with `--resume` on the new login.
+#[tauri::command]
+pub async fn desk_set_account(app: AppHandle, state: State<'_, AppState>, host: State<'_, DeskHost>, desk_id: String, account: String) -> CmdResult<Desk> {
+    let _one = host.one_send_at_a_time().await;
+    let open_in_herdr = match refuse_if_in_terminal(&state, &desk_id).await {
+        Ok(()) => false,
+        Err(e) if e == terminal::IN_HERDR => true,
+        Err(e) => return Err(e),
+    };
+    check_can_switch(host.run_state(&desk_id), open_in_herdr)?;
+    store::get_open(&*lock_db(&state.db)?, &desk_id)?;
+    host.kill(&desk_id);
+    for _ in 0..100 {
+        if !host.has_process(&desk_id) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    if host.has_process(&desk_id) {
+        return Err("Could not stop the front desk. Try again.".to_string());
+    }
+    let conn = lock_db(&state.db)?;
+    finish_requests(&app, &conn, &desk_id);
+    store::set_account(&conn, &desk_id, &account)?;
+    let desk = store::get(&conn, &desk_id)?;
+    view(&conn, desk, "idle", &HashMap::new())
+}
+
 #[tauri::command]
 pub async fn desk_stop(app: AppHandle, state: State<'_, AppState>, host: State<'_, DeskHost>, id: String) -> CmdResult<()> {
     let stopped = host.interrupt(&id).await;
@@ -297,6 +341,14 @@ mod tests {
             assert!(json.get(key).is_some(), "{key}");
         }
         assert_eq!((json["tasks"].clone(), json["in_terminal"].clone()), (json!([]), json!(false)));
+    }
+
+    #[test]
+    fn a_switch_waits_for_an_idle_desk_outside_herdr() {
+        assert_eq!(check_can_switch("working", false), Err(SWITCH_BUSY.to_string()));
+        assert_eq!(check_can_switch("idle", true), Err(SWITCH_IN_HERDR.to_string()));
+        assert_eq!(check_can_switch("idle", false), Ok(()));
+        assert_eq!(check_can_switch("stopped", false), Ok(()));
     }
 
     #[test]

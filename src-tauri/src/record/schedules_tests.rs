@@ -130,6 +130,7 @@ fn utc(day: u32, hm: &str) -> DateTime<Utc> {
 #[test]
 fn saving_checks_the_sheet() {
     let conn = open_memory().unwrap();
+    conn.execute("DELETE FROM schedules", []).unwrap(); // the "Look for achievements" offer made when the database was first opened
     let now = utc(14, "10:00");
     let try_save = |f: &dyn Fn(&mut ScheduleDraft)| {
         let mut d = draft("Look at chat and email");
@@ -174,6 +175,7 @@ fn a_saved_schedule_comes_back_with_its_words_and_next_time() {
 #[test]
 fn editing_keeps_the_last_run_and_the_switch_turns_it_off_and_on() {
     let conn = open_memory().unwrap();
+    conn.execute("DELETE FROM schedules", []).unwrap(); // the "Look for achievements" offer made when the database was first opened
     let s = save(&conn, &draft("Look at chat and email"), utc(14, "10:00")).unwrap();
     mark_run(&conn, &s.id, utc(14, "11:00"), "sent").unwrap();
     let mut d = draft("Look at chat and mail");
@@ -194,6 +196,7 @@ fn editing_keeps_the_last_run_and_the_switch_turns_it_off_and_on() {
 #[test]
 fn a_suggestion_waits_for_a_yes() {
     let conn = open_memory().unwrap();
+    conn.execute("DELETE FROM schedules", []).unwrap(); // the "Look for achievements" offer made when the database was first opened
     let c = check("Friday pricing check", "Look at the Pricing tasks and tell me what is still open.", "daily", None, Some("16:00"), &[5]).unwrap();
     let id = suggest(&conn, Some("desk-x"), &c).unwrap();
     assert_eq!(suggest(&conn, Some("desk-x"), &c).unwrap(), id, "the same offer twice is one");
@@ -245,6 +248,7 @@ fn a_manual_run_of_a_schedule_that_is_off_leaves_no_next_time() {
 #[test]
 fn home_lists_the_suggested_ones() {
     let conn = open_memory().unwrap();
+    conn.execute("DELETE FROM schedules", []).unwrap(); // the "Look for achievements" offer made when the database was first opened
     save(&conn, &draft("Look at chat and email"), utc(14, "10:00")).unwrap();
     let c = check("Friday pricing check", "Look at the Pricing tasks.", "daily", None, Some("16:00"), &[5]).unwrap();
     let id = suggest(&conn, None, &c).unwrap();

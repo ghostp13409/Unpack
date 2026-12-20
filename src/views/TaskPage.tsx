@@ -1,5 +1,6 @@
 import { Archive, ArchiveRestore, ArrowUp, Check, ChevronLeft, ChevronRight, CirclePause, CirclePlay, MessageCircleQuestion, Pause, Play, RotateCcw } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { AccountMenu } from "../components/AccountMenu";
 import { Button } from "../components/Button";
 import { Checkbox } from "../components/Checkbox";
 import { FileChip } from "../components/FileChip";
@@ -316,6 +317,40 @@ function tellLine(did: string): string {
   return did.trim() ? `Sent. ${did.trim()}` : "Sent.";
 }
 
+/** The login of the task's open session, as a menu. Choosing one moves the idle session; the line says what happened. */
+function TaskAccount({ taskId, current }: { taskId: string; current: string }) {
+  const [line, setLine] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => setLine(null), [taskId]);
+  return (
+    <>
+      <AccountMenu
+        current={current}
+        disabled={busy}
+        label="Login for this task's session"
+        onPick={async (account) => {
+          setBusy(true);
+          setLine("Switching…");
+          try {
+            setLine(await api.taskSwitchAccount(taskId, account));
+            useRecord.getState().refresh();
+          } catch (e) {
+            setLine(null);
+            useStore.getState().setError(api.errorMessage(e));
+          } finally {
+            setBusy(false);
+          }
+        }}
+      />
+      {line && (
+        <span className="acct-line" role="status">
+          {line}
+        </span>
+      )}
+    </>
+  );
+}
+
 export function TaskPage() {
   const page = useRecord((s) => s.page);
   const back = useRecord((s) => s.back);
@@ -326,7 +361,8 @@ export function TaskPage() {
   const notice = useRecord((s) => s.notice);
   const [busy, setBusy] = useState(false);
   const [confirmDone, setConfirmDone] = useState(false);
-  const live = page?.sessions.some((s) => s.live) ?? false;
+  const liveSession = page?.sessions.find((s) => s.live);
+  const live = !!liveSession;
   const taskId = page?.task.id;
   useEffect(() => setConfirmDone(false), [taskId]);
 
@@ -376,6 +412,7 @@ export function TaskPage() {
                   {page.on_hold && <span className="state-chip park">On hold</span>}
                   {page.archived && <span className="state-chip done">Archived</span>}
                   {page.space && <span>{page.space}</span>}
+                  {liveSession && <TaskAccount taskId={page.task.id} current={liveSession.account} />}
                   <span className="faint">Updated {whenShort(lastUpdate)}</span>
                 </div>
               </div>

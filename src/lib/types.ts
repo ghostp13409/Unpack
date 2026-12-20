@@ -487,22 +487,68 @@ export interface SearchHit {
   when: string;
 }
 
+/** One number behind an achievement. `before` is the figure it started from, when there is one. */
+export interface Metric {
+  label: string;
+  value: number;
+  unit: string;
+  before: number | null;
+  note: string;
+}
+
+export interface EvidenceLink {
+  title: string;
+  url: string;
+}
+
+/** The review-ready story of a big piece of work. */
 export interface Achievement {
   id: string;
-  task_id: string | null;
-  slug: string | null;
-  task_title: string;
-  space: string;
+  goal_id: string | null;
+  goal_title: string | null;
+  /** One line. */
   title: string;
+  /** Two or three sentences a manager reads first. */
+  summary: string;
+  /** "The problem". */
   background: string;
+  /** "What I did": short lines, one per line. */
+  did: string;
+  /** "The result". */
   value: string;
+  /** Who it helped. */
+  helped: string;
+  metrics: Metric[];
+  links: EvidenceLink[];
+  /** YYYY-MM-DD, or null when not known. */
+  started_on: string | null;
   /** YYYY-MM-DD */
   happened_on: string;
   status: "suggested" | "kept";
-  /** The task's files, at most 5: the proof. */
-  files: RecordFile[];
-  /** Messages kept with the task. */
-  messages: number;
+  tasks: { slug: string; title: string }[];
+}
+
+/** `id` null makes a new one. (Omit "id" too, or the intersection would keep it a plain string.) */
+export type AchievementInput = Omit<Achievement, "id" | "goal_title" | "status" | "tasks"> & { id: string | null };
+
+export type GoalState = "suggested" | "active" | "done" | "dropped";
+
+/** A big piece of work: bigger than one task. */
+export interface Goal {
+  id: string;
+  title: string;
+  aim: string;
+  state: GoalState;
+  started_on: string;
+  finished_on: string | null;
+  tasks: { slug: string; title: string; status: string }[];
+  /** Small notes from task sessions; evidence for drafting the achievement. */
+  wins: number;
+}
+
+export interface AchievementsPage {
+  goals: Goal[];
+  achievements: Achievement[];
 }
 
 // ---------- profile, where sessions run, bringing in Herdr sessions (v0.8.0) ----------

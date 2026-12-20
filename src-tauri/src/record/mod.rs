@@ -2,6 +2,7 @@
 //! the same database as the tasks so any session can pick a task up again.
 
 pub mod brief;
+pub mod goals;
 pub mod herdr;
 pub mod herdr_tui;
 pub mod import;
@@ -13,6 +14,7 @@ pub mod schema;
 pub mod search;
 pub mod session;
 pub mod store;
+pub mod switch;
 pub mod trees;
 
 use rusqlite::{Connection, OptionalExtension};

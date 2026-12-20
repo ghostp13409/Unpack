@@ -65,6 +65,8 @@ interface RecordState {
   setDetailed: (v: boolean) => void;
   answer: (questionId: string, text: string) => Promise<boolean>;
   seen: (entryId: string) => Promise<void>;
+  /** Takes Needs you cards off the list (the x on a card, or Clear older than a week). */
+  dismiss: (entryIds: string[]) => Promise<void>;
   session: (taskId: string, action: SessionAction, sessionId?: string) => Promise<void>;
   /** Adds the suggested task or dismisses it. */
   decideSuggestion: (id: string, add: boolean) => Promise<void>;
@@ -225,6 +227,19 @@ export const useRecord = create<RecordState>((set, get) => ({
     if (home) set({ home: { ...home, needs_you: home.needs_you.filter((x) => x.entry_id !== entryId) } });
     try {
       await api.recordSeen(entryId);
+    } catch (e) {
+      fail(e);
+    }
+    void get().loadHome();
+  },
+
+  async dismiss(entryIds) {
+    if (entryIds.length === 0) return;
+    const home = get().home;
+    // Take them off the screen at once; the reload confirms.
+    if (home) set({ home: { ...home, needs_you: home.needs_you.filter((x) => !entryIds.includes(x.entry_id)) } });
+    try {
+      await api.needsDismiss(entryIds);
     } catch (e) {
       fail(e);
     }

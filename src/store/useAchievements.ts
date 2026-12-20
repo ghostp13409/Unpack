@@ -1,38 +1,45 @@
 import { create } from "zustand";
 import * as api from "../lib/api";
-import type { Achievement } from "../lib/types";
+import type { Achievement, AchievementInput, Goal, GoalState } from "../lib/types";
 import { useRecord } from "./useRecord";
 import { useStore } from "./useStore";
 
 interface AchievementsState {
   items: Achievement[];
+  goals: Goal[];
   loaded: boolean;
   load: () => Promise<void>;
-  /** id null adds one by hand (kept at once). Returns true when saved. */
-  save: (id: string | null, title: string, background: string, value: string, happenedOn: string) => Promise<boolean>;
+  /** input.id null adds one by hand (kept at once). Returns true when saved. */
+  save: (input: AchievementInput) => Promise<boolean>;
   decide: (id: string, keep: boolean) => Promise<void>;
+  /** A suggested piece of work becomes active (keep) or is dropped. */
+  decideGoal: (id: string, keep: boolean) => Promise<void>;
+  setGoalState: (id: string, state: GoalState) => Promise<void>;
 }
 
 const fail = (e: unknown) => useStore.getState().setError(api.errorMessage(e));
+const home = () => void useRecord.getState().loadHome();
 
 export const useAchievements = create<AchievementsState>((set, get) => ({
   items: [],
+  goals: [],
   loaded: false,
 
   async load() {
     try {
-      set({ items: await api.achievementsList(), loaded: true });
+      const page = await api.achievementsList();
+      set({ items: page.achievements, goals: page.goals, loaded: true });
     } catch (e) {
       set({ loaded: true });
       fail(e);
     }
   },
 
-  async save(id, title, background, value, happenedOn) {
+  async save(input) {
     try {
-      await api.achievementSave(id, title.trim(), background.trim(), value.trim(), happenedOn);
+      await api.achievementSave(input);
       await get().load();
-      void useRecord.getState().loadHome();
+      home();
       return true;
     } catch (e) {
       fail(e);
@@ -49,6 +56,28 @@ export const useAchievements = create<AchievementsState>((set, get) => ({
       fail(e);
     }
     await get().load();
-    void useRecord.getState().loadHome();
+    home();
+  },
+
+  async decideGoal(id, keep) {
+    set({ goals: keep ? get().goals.map((g) => (g.id === id ? { ...g, state: "active" as const } : g)) : get().goals.filter((g) => g.id !== id) });
+    try {
+      await api.goalDecide(id, keep);
+    } catch (e) {
+      fail(e);
+    }
+    await get().load();
+    home();
+  },
+
+  async setGoalState(id, state) {
+    set({ goals: get().goals.map((g) => (g.id === id ? { ...g, state } : g)) });
+    try {
+      await api.goalSetState(id, state);
+    } catch (e) {
+      fail(e);
+    }
+    await get().load();
+    home();
   },
 }));

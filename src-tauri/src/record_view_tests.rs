@@ -388,34 +388,45 @@ fn home_carries_suggestions_the_last_check_and_waiting_achievements() {
     assert!(h.suggestions.is_empty() && h.last_checked.is_none() && h.achievements_waiting == 0);
 
     crate::record::offers::suggest(&conn, "Pricing", "Price the Beacon plan", "Alex asks", None, None).unwrap();
-    crate::record::store::suggest_achievement(&conn, &rec.task.id, "Importer done", "", "").unwrap();
+    crate::record::goals::draft_achievement(&conn, &crate::record::goals::AchievementInput { title: "Importer done".into(), ..Default::default() }, "suggested").unwrap();
+    crate::record::goals::add_goal(&conn, "Atlas move", "", "", "suggested").unwrap();
+    crate::record::goals::add_win(&conn, &rec.task.id, "A small win", "", "").unwrap();
     cfg_set(&conn, "record.last_checked", "2026-01-01T10:00:00Z").unwrap();
     let q = add_entry(&conn, &entry(&rec.task.id, EntryKind::Question, "Keep bad rows?")).unwrap();
     crate::record::store::set_entry_options(&conn, &q.id, &["Keep them".to_string(), "Drop them".to_string()]).unwrap();
 
     let h = home(&conn);
-    assert_eq!((h.suggestions.len(), h.suggestions[0].title.as_str(), h.last_checked.as_deref(), h.achievements_waiting), (1, "Price the Beacon plan", Some("2026-01-01T10:00:00Z"), 1));
+    assert_eq!((h.suggestions.len(), h.suggestions[0].title.as_str(), h.last_checked.as_deref(), h.achievements_waiting), (1, "Price the Beacon plan", Some("2026-01-01T10:00:00Z"), 2), "a suggested achievement and a suggested goal wait; a win does not");
     assert_eq!(h.needs_you[0].options, vec!["Keep them", "Drop them"]);
     let page = record_task(&conn, &rec.task.id).unwrap();
     assert_eq!(page.question.unwrap().options, vec!["Keep them", "Drop them"]);
 }
 
 #[test]
-fn achievements_come_with_their_task_and_proof() {
+fn the_achievements_page_has_goals_and_achievements_with_their_tasks() {
+    use crate::record::goals::{self, AchievementInput};
     let conn = open_memory().unwrap();
     let rec = task(&conn, "Platform", "Fix the importer");
-    let id = rec.task.id.clone();
-    add_file(&conn, &id, "C:/projects/atlas/notes.md", "Notes", "What we found").unwrap();
-    let source = add_source(&conn, "chat", Some("Alex Morgan"), "Thanks, it works.", None).unwrap();
-    add_entry(&conn, &NewEntry { source_id: Some(&source), ..entry(&id, EntryKind::Ask, "Alex confirms") }).unwrap();
-    let a = crate::record::store::suggest_achievement(&conn, &id, "Importer handles bad rows", "It stopped on the first bad row", "Nightly loads finish").unwrap();
-    crate::record::offers::save_achievement(&conn, None, "Atlas went live", "", "", "2020-01-01").unwrap();
+    let goal = goals::add_goal(&conn, "Atlas move", "Customers see prices at once", "2026-02-01", "active").unwrap();
+    goals::link_task(&conn, &goal, &rec.task.id).unwrap();
+    goals::add_win(&conn, &rec.task.id, "Importer handles bad rows", "It stopped on the first bad row", "Nightly loads finish").unwrap();
+    goals::add_goal(&conn, "Beacon alerts", "", "", "suggested").unwrap();
+    let dropped = goals::add_goal(&conn, "Old idea", "", "", "suggested").unwrap();
+    goals::decide_goal(&conn, &dropped, false).unwrap();
+    let a = goals::draft_achievement(&conn, &AchievementInput { goal_id: Some(goal.clone()), title: "Atlas moved".into(), summary: "No downtime.".into(), ..Default::default() }, "suggested").unwrap();
+    goals::save_achievement(&conn, &AchievementInput { title: "Beacon went live".into(), happened_on: "2020-01-01".into(), ..Default::default() }).unwrap();
 
-    let list = achievements(&conn).unwrap();
-    let got = list.iter().find(|x| x.id == a).unwrap();
-    assert_eq!((got.slug.as_deref(), got.task_title.as_str(), got.space.as_str(), got.status.as_str(), got.files.len(), got.files[0].title.as_str(), got.messages), (Some("fix-the-importer"), "Fix the importer", "Platform", "suggested", 1, "Notes", 1));
-    let lone = list.iter().find(|x| x.title == "Atlas went live").unwrap();
-    assert_eq!((lone.slug.as_deref(), lone.task_title.as_str(), lone.files.len(), lone.messages), (None, "", 0, 0));
+    let page = achievements(&conn).unwrap();
+    assert_eq!(page.goals.iter().map(|g| g.title.as_str()).collect::<Vec<_>>(), ["Atlas move", "Beacon alerts"], "a dropped goal is not shown");
+    assert_eq!((page.goals[0].wins, page.goals[0].tasks[0].slug.as_str(), page.goals[0].state.as_str()), (1, "fix-the-importer", "active"));
+    assert_eq!(page.achievements.len(), 2, "the win is not an achievement");
+    let got = page.achievements.iter().find(|x| x.id == a).unwrap();
+    assert_eq!((got.goal_title.as_deref(), got.status.as_str(), got.tasks[0].title.as_str()), (Some("Atlas move"), "suggested", "Fix the importer"));
+    let lone = page.achievements.iter().find(|x| x.title == "Beacon went live").unwrap();
+    assert_eq!((lone.goal_id.as_deref(), lone.status.as_str(), lone.tasks.len()), (None, "kept", 0));
+
+    let json = serde_json::to_value(&page).unwrap();
+    assert!(json["goals"][0]["tasks"][0]["slug"].is_string() && json["achievements"][0]["metrics"].is_array(), "{json}");
 }
 
 #[test]
@@ -647,4 +658,49 @@ fn the_terminal_is_read_and_answered_only_when_it_waits() {
     conn.execute("UPDATE sessions SET started_at = '2020-01-01T00:00:00Z'", []).unwrap();
     assert!(session_screen(&conn, &h, &id).unwrap_err().contains("gone"), "past its first minute, a terminal without Claude is gone");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+// ---- dismissing Needs you cards ----
+
+#[test]
+fn a_dismissed_question_result_or_guide_leaves_needs_you() {
+    use crate::record::store::{take_undelivered, Side};
+    let conn = open_memory().unwrap();
+    let a = task(&conn, "Platform", "Fix the importer");
+    let b = task(&conn, "Observability", "Alert rules");
+    let c = task(&conn, "Observability", "Pager setup");
+    let q = add_entry(&conn, &entry(&a.task.id, EntryKind::Question, "Keep bad rows?")).unwrap();
+    let r = add_entry(&conn, &entry(&b.task.id, EntryKind::Result, "Rules are live.")).unwrap();
+    let g = add_entry(&conn, &entry(&c.task.id, EntryKind::Guide, "Turn on the alerts")).unwrap();
+    assert_eq!(home(&conn).needs_you.len(), 3);
+
+    needs_dismiss(&conn, &[q.id.clone(), "no-such-entry".to_string(), "session:no-such-task".to_string()]).unwrap();
+    let h = home(&conn);
+    let ids: Vec<&str> = h.needs_you.iter().map(|n| n.entry_id.as_str()).collect();
+    assert_eq!(ids, [r.id.as_str(), g.id.as_str()], "the question is gone, unknown ids are ignored");
+    assert_eq!(h.spaces.iter().flat_map(|s| &s.tasks).find(|t| t.id == a.task.id).unwrap().open_questions, 0);
+    assert_ne!(resolve_task(&conn, &a.task.id).unwrap().work_state, crate::record::store::WorkState::NeedsYou, "nothing is open any more");
+
+    needs_dismiss(&conn, &[r.id.clone(), g.id.clone()]).unwrap();
+    assert!(home(&conn).needs_you.is_empty());
+    assert!(take_undelivered(&conn, Side::Desk, &[]).unwrap().is_empty(), "a front desk is not told about dismissed cards");
+    assert!(crate::record::store::open_questions(&conn, None).unwrap().is_empty());
+}
+
+#[test]
+fn a_dismissed_stuck_card_returns_with_a_new_stop() {
+    let conn = open_memory().unwrap();
+    let rec = task(&conn, "Platform", "Fix the importer");
+    with_session(&conn, &rec, "t9", "2020-01-01T00:00:00Z");
+    let session = crate::record::store::live_session(&conn, &rec.task.id).unwrap().unwrap();
+    let stuck = |conn: &Connection| record_home_with(conn, Ok(vec![terminal("t9", Some("claude-code"), Some("blocked"))]), Utc::now()).unwrap().needs_you.len();
+    assert_eq!(stuck(&conn), 1);
+    let created_at = record_home_with(&conn, Ok(vec![terminal("t9", Some("claude-code"), Some("blocked"))]), Utc::now()).unwrap().needs_you[0].created_at.clone();
+
+    needs_dismiss(&conn, &[format!("session:{}", rec.task.id)]).unwrap();
+    assert_eq!(stuck(&conn), 0);
+    assert_eq!(crate::record::cfg_get(&conn, &format!("record.dismissed_stuck.{}", rec.task.id)), Some(created_at));
+
+    crate::record::store::set_session(&conn, &session.id, "last_stop_at", Some("2020-01-02T00:00:00Z")).unwrap();
+    assert_eq!(stuck(&conn), 1, "a new stop shows it again");
 }

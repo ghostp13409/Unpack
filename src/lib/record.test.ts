@@ -13,6 +13,7 @@ import {
   lifeChip,
   needsYouCount,
   needsYouLine,
+  olderThanAWeek,
   OTHER_TODOS,
   overviewCounts,
   plainLine,
@@ -225,6 +226,12 @@ describe("needs you and the all work line", () => {
     expect(needsYouCount({ needs_you: [{}] as never, suggestions: [{}] as never, schedule_suggestions: [{}, {}] as never })).toBe(4);
     expect(needsYouLine(1)).toBe("1 thing needs you");
     expect(needsYouLine(3)).toBe("3 things need you");
+  });
+  it("picks the cards older than a week", () => {
+    const now = Date.parse("2026-12-20T12:00:00Z");
+    const card = (entry_id: string, created_at: string) => ({ entry_id, created_at });
+    expect(olderThanAWeek([card("a", "2026-12-10T12:00:00Z"), card("b", "2026-12-14T11:00:00Z"), card("c", "2026-12-19T12:00:00Z")], now)).toEqual(["a"]);
+    expect(olderThanAWeek([], now)).toEqual([]);
   });
   it("lists the counts that are not zero", () => {
     expect(allWorkLine({ active: 12, waiting: 3, on_hold: 0, done: 40, abandoned: 6, dropped: 2 })).toBe(

@@ -17,7 +17,7 @@ const TASK_COLUMNS: [(&str, &str); 6] = [
 ];
 
 /// Columns added later, in other tables or after the first ones.
-const MORE_COLUMNS: [(&str, &str, &str); 9] = [
+const MORE_COLUMNS: [(&str, &str, &str); 16] = [
     // A session brought in from Herdr: Unpack did not start it, so it has no UNPACK_TASK and no hooks.
     ("sessions", "brought_in", "INTEGER NOT NULL DEFAULT 0"),
     ("desks", "seen_seq", "INTEGER NOT NULL DEFAULT 0"),
@@ -31,6 +31,14 @@ const MORE_COLUMNS: [(&str, &str, &str); 9] = [
     ("tasks", "on_hold", "INTEGER NOT NULL DEFAULT 0"),
     // The Herdr terminal a front desk runs in when it is open there.
     ("desks", "terminal", "TEXT"),
+    // An achievement's story: the goal it sums up, a short summary, what was done, numbers and links as JSON.
+    ("achievements", "goal_id", "TEXT"),
+    ("achievements", "summary", "TEXT NOT NULL DEFAULT ''"),
+    ("achievements", "did", "TEXT NOT NULL DEFAULT ''"),
+    ("achievements", "metrics", "TEXT NOT NULL DEFAULT '[]'"),
+    ("achievements", "links", "TEXT NOT NULL DEFAULT '[]'"),
+    ("achievements", "started_on", "TEXT"),
+    ("achievements", "helped", "TEXT NOT NULL DEFAULT ''"),
 ];
 
 pub fn migrate_v2(conn: &Connection) -> rusqlite::Result<()> {
@@ -123,6 +131,21 @@ fn migrate_v2_steps(conn: &Connection) -> rusqlite::Result<()> {
             happened_on TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'suggested'
         );
+        CREATE TABLE IF NOT EXISTS goals (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            aim TEXT NOT NULL DEFAULT '',
+            state TEXT NOT NULL DEFAULT 'suggested',
+            started_on TEXT NOT NULL,
+            finished_on TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS goal_tasks (
+            goal_id TEXT NOT NULL,
+            task_id TEXT NOT NULL,
+            PRIMARY KEY (goal_id, task_id)
+        );
         CREATE TABLE IF NOT EXISTS suggestions (
             id TEXT PRIMARY KEY,
             space TEXT NOT NULL,
@@ -201,8 +224,31 @@ fn migrate_v2_steps(conn: &Connection) -> rusqlite::Result<()> {
         }
     }
     conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_tasks_slug ON tasks(slug);")?;
+    achievements_v2(conn)?;
     backfill(conn)
 }
+
+/// Once: what front desks and sessions suggested per task before goals existed become wins (notes that back up an
+/// achievement); kept ones stay kept. Also offers a regular "Look for achievements" check.
+fn achievements_v2(conn: &Connection) -> rusqlite::Result<()> {
+    let done: i64 = conn.query_row("SELECT count(*) FROM settings WHERE key = 'record.achievements_v2'", [], |r| r.get(0))?;
+    if done > 0 {
+        return Ok(());
+    }
+    conn.execute("UPDATE achievements SET status = 'win' WHERE status = 'suggested' AND task_id IS NOT NULL", [])?;
+    let title = "Look for achievements";
+    let there: i64 = conn.query_row("SELECT count(*) FROM schedules WHERE title = ?1 COLLATE NOCASE", [title], |r| r.get(0))?;
+    if there == 0 {
+        let invalid = |e: String| rusqlite::Error::ToSqlConversionFailure(e.into());
+        let checked = super::schedules::check(title, "Look for achievements.", "every", Some(ACHIEVEMENTS_EVERY_MINUTES), None, &[]).map_err(invalid)?;
+        super::schedules::suggest(conn, None, &checked).map_err(invalid)?;
+    }
+    conn.execute("INSERT INTO settings(key, value) VALUES ('record.achievements_v2', '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value", [])?;
+    Ok(())
+}
+
+/// Ten days.
+const ACHIEVEMENTS_EVERY_MINUTES: i64 = 14400;
 
 /// Gives older tasks a space (from their category) and a slug. Only fills blanks.
 fn backfill(conn: &Connection) -> rusqlite::Result<()> {
@@ -317,6 +363,51 @@ mod tests {
         migrate(&conn).unwrap();
         let (state, days): (String, String) = conn.query_row("SELECT state, days FROM schedules WHERE id = 's1'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!((state.as_str(), days.as_str()), ("on", ""));
+    }
+
+    #[test]
+    fn goals_and_the_achievement_columns_are_there() {
+        let conn = open_memory().unwrap();
+        let tables = count(&conn, "SELECT count(*) FROM sqlite_master WHERE name IN ('goals', 'goal_tasks')");
+        assert_eq!(tables, 2);
+        let cols = count(&conn, "SELECT count(*) FROM pragma_table_info('achievements') WHERE name IN ('goal_id', 'summary', 'did', 'metrics', 'links', 'started_on', 'helped')");
+        assert_eq!(cols, 7);
+    }
+
+    #[test]
+    fn the_achievements_move_happens_once_and_keeps_what_was_kept() {
+        let conn = open_memory().unwrap();
+        // A database from before goals: suggestions per task, one kept, one by hand with no task, no marker yet.
+        conn.execute("DELETE FROM settings WHERE key = 'record.achievements_v2'", []).unwrap();
+        conn.execute("DELETE FROM schedules", []).unwrap();
+        for (id, task, status) in [("a1", Some("t1"), "suggested"), ("a2", Some("t1"), "kept"), ("a3", None, "suggested"), ("a4", Some("t2"), "removed")] {
+            conn.execute("INSERT INTO achievements (id, task_id, title, happened_on, status) VALUES (?1, ?2, 'Importer done', '2026-01-01', ?3)", rusqlite::params![id, task, status]).unwrap();
+        }
+        migrate(&conn).unwrap();
+        let status = |id: &str| conn.query_row("SELECT status FROM achievements WHERE id = ?1", [id], |r| r.get::<_, String>(0)).unwrap();
+        assert_eq!((status("a1").as_str(), status("a2").as_str(), status("a3").as_str(), status("a4").as_str()), ("win", "kept", "suggested", "removed"));
+        let (title, prompt, every, state): (String, String, i64, String) = conn
+            .query_row("SELECT title, prompt, every_minutes, state FROM schedules", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap();
+        assert_eq!((title.as_str(), prompt.as_str(), every, state.as_str()), ("Look for achievements", "Look for achievements.", 14400, "suggested"));
+
+        // Again: nothing moves, and a new suggestion that is not a win stays what it is; the offer is not repeated.
+        conn.execute("INSERT INTO achievements (id, task_id, title, happened_on, status) VALUES ('a5', 't1', 'Later', '2026-02-01', 'suggested')", []).unwrap();
+        conn.execute("DELETE FROM schedules", []).unwrap();
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap();
+        assert_eq!((status("a1").as_str(), status("a2").as_str(), status("a5").as_str()), ("win", "kept", "suggested"));
+        assert_eq!(count(&conn, "SELECT count(*) FROM schedules"), 0, "an offer the owner removed is not made again");
+    }
+
+    #[test]
+    fn the_achievements_offer_is_not_added_when_one_with_that_title_exists() {
+        let conn = open_memory().unwrap();
+        conn.execute("DELETE FROM settings WHERE key = 'record.achievements_v2'", []).unwrap();
+        conn.execute("DELETE FROM schedules", []).unwrap();
+        conn.execute("INSERT INTO schedules (id, title, prompt, kind, every_minutes, state, created_at) VALUES ('s1', 'look for ACHIEVEMENTS', 'Look.', 'every', 60, 'on', '2026-01-01T00:00:00Z')", []).unwrap();
+        migrate(&conn).unwrap();
+        assert_eq!(count(&conn, "SELECT count(*) FROM schedules"), 1);
     }
 
     #[test]

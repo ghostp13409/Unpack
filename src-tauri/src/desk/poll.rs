@@ -96,18 +96,22 @@ pub struct PollState {
     last_stamp: Option<String>,
 }
 
-/// A short text that changes whenever something a screen shows from the record changes (tasks, entries, sessions, files, watches).
+/// A short text that changes whenever something a screen shows from the record changes (tasks, entries, sessions, files, watches,
+/// goals, achievements, dismissed cards).
 pub fn record_stamp(conn: &Connection) -> String {
     conn.query_row(
         "SELECT (SELECT count(*) || ':' || coalesce(max(updated_at), '') || ':' || coalesce(sum(length(work_state) + length(stands) + length(next_step) + (status = 'done')), 0)
                     || ':' || coalesce(sum(archived_at IS NOT NULL), 0) || ':' || coalesce(sum(on_hold), 0) FROM tasks)
              || '|' || (SELECT count(*) || ':' || coalesce(sum(delivered_at IS NULL), 0) || ':' || coalesce(sum(state = 'open'), 0) || ':' || coalesce(sum(state = 'seen'), 0)
-                    || ':' || coalesce(sum(length(data)), 0) FROM entries)
+                    || ':' || coalesce(sum(length(data)), 0) || ':' || coalesce(sum(state = 'dismissed'), 0) FROM entries)
              || '|' || (SELECT count(*) || ':' || coalesce(sum(ended_at IS NULL), 0) FROM sessions)
              || '|' || (SELECT count(*) FROM files) || '|' || (SELECT count(*) || ':' || coalesce(sum(state = 'open'), 0) FROM watches)
              || '|' || (SELECT count(*) FROM notes)
              || '|' || (SELECT count(*) || ':' || coalesce(sum(state = 'open'), 0) FROM suggestions)
-             || '|' || (SELECT count(*) || ':' || coalesce(sum(status = 'suggested'), 0) || ':' || coalesce(sum(status = 'kept'), 0) || ':' || coalesce(sum(length(title) + length(background) + length(value)), 0) || ':' || coalesce(max(happened_on), '') FROM achievements)
+             || '|' || (SELECT count(*) || ':' || coalesce(sum(status = 'suggested'), 0) || ':' || coalesce(sum(status = 'kept'), 0) || ':' || coalesce(sum(length(title) + length(background) + length(value)), 0) || ':' || coalesce(max(happened_on), '')
+                    || ':' || coalesce(sum(status = 'win'), 0) || ':' || coalesce(sum(length(summary) + length(did) + length(helped) + length(metrics) + length(links) + length(coalesce(goal_id, '')) + length(coalesce(started_on, ''))), 0) FROM achievements)
+             || '|' || (SELECT count(*) || ':' || coalesce(sum(length(state)), 0) || ':' || coalesce(max(updated_at), '') || ':' || (SELECT count(*) FROM goal_tasks) FROM goals)
+             || '|' || (SELECT count(*) || ':' || coalesce(max(value), '') FROM settings WHERE key LIKE 'record.dismissed_stuck.%')
              || '|' || (SELECT count(*) || ':' || coalesce(sum(state = 'suggested'), 0) || ':' || coalesce(sum(state = 'on'), 0) || ':' || coalesce(max(last_run_at), '') || ':' || coalesce(sum(length(title) + length(prompt)), 0) FROM schedules)
              || '|' || coalesce((SELECT value FROM settings WHERE key = 'record.last_checked'), '')",
         [],
@@ -391,10 +395,10 @@ mod stamp_tests {
         crate::record::offers::decide_suggestion(&conn, &offer, false).unwrap();
         let fifth = record_stamp(&conn);
         assert_ne!(fifth, fourth);
-        let a = crate::record::store::suggest_achievement(&conn, &t.task.id, "Importer done", "", "").unwrap();
+        let a = crate::record::goals::draft_achievement(&conn, &crate::record::goals::AchievementInput { title: "Importer done".into(), ..Default::default() }, "suggested").unwrap();
         let sixth = record_stamp(&conn);
         assert_ne!(sixth, fifth);
-        crate::record::offers::decide_achievement(&conn, &a, true).unwrap();
+        crate::record::goals::decide_achievement(&conn, &a, true).unwrap();
         let seventh = record_stamp(&conn);
         assert_ne!(seventh, sixth);
         crate::record::cfg_set(&conn, "record.last_checked", "2026-01-01T10:00:00Z").unwrap();
@@ -408,6 +412,31 @@ mod stamp_tests {
         let tenth = record_stamp(&conn);
         assert_ne!(tenth, ninth);
         crate::record::schedules::mark_run(&conn, &s, Utc::now() + Duration::minutes(61), "sent").unwrap();
-        assert_ne!(record_stamp(&conn), tenth, "a run is a change");
+        let eleventh = record_stamp(&conn);
+        assert_ne!(eleventh, tenth, "a run is a change");
+
+        // Goals, what an achievement says beyond its title, a dismissed card.
+        let goal = crate::record::goals::add_goal(&conn, "Atlas move", "", "2026-02-01", "suggested").unwrap();
+        let twelfth = record_stamp(&conn);
+        assert_ne!(twelfth, eleventh, "a suggested goal is something Home shows");
+        crate::record::goals::decide_goal(&conn, &goal, true).unwrap();
+        let thirteenth = record_stamp(&conn);
+        assert_ne!(thirteenth, twelfth);
+        crate::record::goals::link_task(&conn, &goal, &t.task.id).unwrap();
+        let fourteenth = record_stamp(&conn);
+        assert_ne!(fourteenth, thirteenth, "a task joining a goal is a change");
+        conn.execute("UPDATE achievements SET did = 'Moved the pages', metrics = '[{\"label\":\"Hours\",\"value\":1,\"unit\":\"h\",\"before\":null,\"note\":\"\"}]' WHERE id = ?1", [&a]).unwrap();
+        let fifteenth = record_stamp(&conn);
+        assert_ne!(fifteenth, fourteenth, "the story's other fields are a change");
+        let q = add_entry(&conn, &NewEntry { task_id: &t.task.id, kind: EntryKind::Question, body: "Keep bad rows?", why: None, replaces: None, source_id: None, answer_to: None, session_id: None }).unwrap();
+        let sixteenth = record_stamp(&conn);
+        conn.execute("UPDATE entries SET state = 'dismissed' WHERE id = ?1", [&q.id]).unwrap();
+        let seventeenth = record_stamp(&conn);
+        assert_ne!(seventeenth, sixteenth, "dismissing a card is a change");
+        crate::record::cfg_set(&conn, &format!("record.dismissed_stuck.{}", t.task.id), "2026-01-01T10:00:00Z").unwrap();
+        let eighteenth = record_stamp(&conn);
+        assert_ne!(eighteenth, seventeenth, "dismissing a stuck card is a change");
+        crate::record::cfg_set(&conn, &format!("record.dismissed_stuck.{}", t.task.id), "2026-01-02T10:00:00Z").unwrap();
+        assert_ne!(record_stamp(&conn), eighteenth);
     }
 }

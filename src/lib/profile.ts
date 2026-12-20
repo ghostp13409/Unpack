@@ -112,17 +112,35 @@ export interface LoginOption {
   label: string;
 }
 
-/** What the New front desk picker offers. The plain command is there while it is the default. */
-export function loginOptions(profile: Pick<Profile, "accounts" | "account_default">): LoginOption[] {
-  const def = fixDefault(profile.accounts, profile.account_default);
+type LoginSource = Pick<Profile, "accounts"> & Partial<Pick<Profile, "account_default">>;
+
+/** A saved login with a command and no config folder is the standard login, already named. */
+const standsForStandard = (a: Account) => a.config_dir.trim() === "" && a.command.trim() !== "";
+
+/**
+ * What the pickers offer (new front desk, a desk's account menu, a task's account menu).
+ * The standard login is always there, unless a saved login already stands for it. Then the saved logins.
+ */
+export function loginOptions(profile: LoginSource): LoginOption[] {
+  const def = fixDefault(profile.accounts, profile.account_default ?? "");
   const opts: LoginOption[] = [];
-  if (def === "") opts.push({ value: "", label: "Standard login (default)" });
+  if (!profile.accounts.some(standsForStandard)) opts.push({ value: "", label: def === "" ? "Standard login (default)" : "Standard login" });
   for (const a of profile.accounts) opts.push({ value: a.name, label: a.name === def ? `${a.name} (default)` : a.name });
   return opts;
 }
 
 /** The picker is only worth showing when there is a real choice. */
-export const hasLoginChoice = (profile: Pick<Profile, "accounts">) => profile.accounts.length > 1;
+export const hasLoginChoice = (profile: LoginSource) => loginOptions(profile).length > 1;
+
+/** The saved login that stands for the standard one, if any (its name). */
+export const standardName = (profile: Pick<Profile, "accounts">): string | null => profile.accounts.find(standsForStandard)?.name ?? null;
+
+/** The short name of a login for a chip: its name; for the standard one, the saved name that stands for it, else "standard". */
+export const loginName = (account: string, profile?: Pick<Profile, "accounts"> | null) => account.trim() || (profile && standardName(profile)) || "standard";
+
+/** True when the option `value` is the login in use (`""` matches the saved login that stands for the standard one). */
+export const isCurrentLogin = (value: string, current: string, profile: Pick<Profile, "accounts">) =>
+  value === current || (current.trim() === "" && value !== "" && value === standardName(profile));
 
 // ---- the welcome's "how you work" answers ----
 

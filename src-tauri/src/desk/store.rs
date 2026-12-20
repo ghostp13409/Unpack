@@ -144,6 +144,11 @@ pub fn touch(conn: &Connection, id: &str) -> Result<(), String> {
     conn.execute("UPDATE desks SET last_used_at = ?1 WHERE id = ?2", params![now_iso(), id]).map(|_| ()).map_err(db_err)
 }
 
+/// Moves the desk to another login (`""` is the plain `claude` command). Its conversation id is left alone.
+pub fn set_account(conn: &Connection, id: &str, account: &str) -> Result<(), String> {
+    conn.execute("UPDATE desks SET account = ?1 WHERE id = ?2", params![account.trim(), id]).map(|_| ()).map_err(db_err)
+}
+
 /// Records the Herdr terminal the desk runs in, or clears it (`None`) when the desk is back in the app.
 pub fn set_terminal(conn: &Connection, id: &str, terminal: Option<&str>) -> Result<(), String> {
     conn.execute("UPDATE desks SET terminal = ?1 WHERE id = ?2", params![terminal, id]).map(|_| ()).map_err(db_err)
@@ -311,6 +316,15 @@ mod tests {
         close(&conn, &desk.id).unwrap();
         assert_eq!(get_open(&conn, &desk.id).unwrap_err(), "This front desk is closed.");
         assert!(get(&conn, &desk.id).is_ok(), "its history can still be read");
+    }
+
+    #[test]
+    fn the_account_can_be_changed_and_the_conversation_stays() {
+        let conn = open_memory().unwrap();
+        let desk = create(&conn, None, Some("a")).unwrap();
+        set_account(&conn, &desk.id, " b ").unwrap();
+        let after = get(&conn, &desk.id).unwrap();
+        assert_eq!((after.account.as_str(), after.claude_session_id.as_str()), ("b", desk.claude_session_id.as_str()));
     }
 
     #[test]

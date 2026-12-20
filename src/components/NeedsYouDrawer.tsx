@@ -1,6 +1,6 @@
 import { X } from "lucide-react";
 import { useEffect } from "react";
-import { needsYouCount, whenShort } from "../lib/record";
+import { needsYouCount, olderThanAWeek, whenShort } from "../lib/record";
 import { deskWords, suggestionText } from "../lib/schedules";
 import { suggestionLine } from "../lib/suggest";
 import type { NeedsYou, Schedule, Suggestion } from "../lib/types";
@@ -16,6 +16,7 @@ const KIND_LABEL: Record<NeedsYou["kind"], string> = { question: "Question", res
 
 function Head({ item }: { item: NeedsYou }) {
   const openTask = useRecord((s) => s.openTask);
+  const dismiss = useRecord((s) => s.dismiss);
   return (
     <div className="ny-head">
       <span className={`state-dot ${item.kind === "result" ? "run" : "you"}`} aria-hidden="true" />
@@ -25,6 +26,10 @@ function Head({ item }: { item: NeedsYou }) {
       <span className="faint xs">
         {item.space} · {KIND_LABEL[item.kind]} · {whenShort(item.created_at)}
       </span>
+      <span className="grow" />
+      <button className="icon-btn ny-dismiss" aria-label="Dismiss" title="Dismiss" onClick={() => void dismiss([item.entry_id])}>
+        <X size={13} />
+      </button>
     </div>
   );
 }
@@ -120,6 +125,7 @@ export function NeedsYouDrawer() {
   const open = useRecord((s) => s.drawerOpen);
   const setDrawer = useRecord((s) => s.setDrawer);
   const home = useRecord((s) => s.home);
+  const dismiss = useRecord((s) => s.dismiss);
 
   useEffect(() => {
     if (!open) return;
@@ -135,6 +141,7 @@ export function NeedsYouDrawer() {
   const suggestions = home?.suggestions ?? [];
   const schedules = home?.schedule_suggestions ?? [];
   const count = needsYouCount(home);
+  const stale = olderThanAWeek(items);
 
   return (
     <div className="drawer-scrim" onMouseDown={(e) => e.target === e.currentTarget && setDrawer(false)}>
@@ -143,6 +150,11 @@ export function NeedsYouDrawer() {
           <h2>Needs you</h2>
           <span className="faint xs">{count === 0 ? "" : count}</span>
           <span className="grow" />
+          {stale.length > 0 && (
+            <button className="link-btn xs" onClick={() => void dismiss(stale)} title="Takes the cards older than a week off this list">
+              Clear older than a week
+            </button>
+          )}
           <button className="icon-btn" aria-label="Close" title="Close (Esc)" onClick={() => setDrawer(false)} autoFocus>
             <X size={16} />
           </button>

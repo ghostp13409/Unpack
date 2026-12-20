@@ -22,6 +22,8 @@ interface DesksState {
   /** Opens a new front desk; `account` is the login ("" = the standard one, omitted = the default). */
   create: (account?: string) => Promise<Desk | null>;
   rename: (id: string, name: string) => Promise<void>;
+  /** Moves a desk to another login. Returns null when done, else the plain reason it was refused. */
+  setAccount: (id: string, account: string) => Promise<string | null>;
   close: (id: string) => Promise<void>;
   /** Opens a desk on the front desks screen. */
   open: (id: string) => void;
@@ -97,6 +99,16 @@ export const useDesks = create<DesksState>((set, get) => ({
     } catch (e) {
       fail(e);
       void get().load();
+    }
+  },
+
+  async setAccount(id, account) {
+    try {
+      const desk = await api.deskSetAccount(id, account);
+      set({ desks: get().desks.map((d) => (d.id === id ? { ...d, account: desk.account } : d)) });
+      return null;
+    } catch (e) {
+      return api.errorMessage(e);
     }
   },
 

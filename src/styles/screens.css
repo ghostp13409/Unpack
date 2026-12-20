@@ -396,6 +396,294 @@ mark {
   min-width: 104px;
 }
 
+/* achievements, round 2: goals, cards, detail, numbers, edit sheet (v0.10.0) */
+.ach-goal-tasks {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+}
+.ach-month + .ach-month {
+  margin-top: 14px;
+}
+.ach-month-label {
+  margin: 0 0 6px 2px;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+.ach-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--ease);
+}
+.ach-card:hover {
+  background: var(--surface-2);
+}
+.ach-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.ach-clip {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin: 0;
+  color: var(--muted);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.ach p.ach-clip {
+  margin: 4px 0;
+}
+.ach-chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin-top: 2px;
+}
+.ach-chip {
+  max-width: none;
+  color: var(--text);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+.ach-detail .tp-head {
+  margin-top: 10px;
+}
+.ach-summary {
+  margin: 16px 0 0;
+  font-size: var(--fs-lg);
+  line-height: 1.55;
+  max-width: 680px;
+  user-select: text;
+}
+.ach-story {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  margin-top: 22px;
+  max-width: 680px;
+  user-select: text;
+}
+.ach-story .ach-k {
+  display: block;
+  margin: 0 0 4px;
+}
+.ach-story p {
+  margin: 0;
+  line-height: 1.55;
+}
+.ach-story ul {
+  margin: 0;
+  padding-left: 20px;
+  line-height: 1.55;
+}
+.ach-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+}
+.ach-tile {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ach-tile-value {
+  font-size: var(--fs-2xl);
+  font-weight: 600;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+.ach-tile-label {
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+.ach-tile-note {
+  margin-top: 6px;
+  color: var(--faint);
+  font-size: var(--fs-xs);
+}
+.ach-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 10px;
+}
+.ach-bar-row {
+  display: grid;
+  grid-template-columns: 44px 1fr auto;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+.ach-bar-track {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.ach-bar {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  border-radius: 4px;
+}
+.ach-bar.before {
+  background: var(--faint);
+}
+.ach-bar.after {
+  background: var(--accent);
+}
+.ach-bar-n {
+  font-variant-numeric: tabular-nums;
+}
+.ach-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ach-ev {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--fs-sm);
+}
+button.ach-ev:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.ach-ev.plain {
+  color: var(--muted);
+}
+.ach-dates {
+  display: flex;
+  gap: 12px;
+}
+.ach-dates .ach-date .input {
+  width: 160px;
+}
+.ach-rows {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.ach-rows .ach-k {
+  margin-right: 0;
+}
+.ach-metric-row,
+.ach-link-row {
+  display: grid;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+.ach-metric-row {
+  grid-template-columns: minmax(0, 1.6fr) 72px 84px 72px minmax(0, 1.2fr) 28px;
+}
+.ach-link-row {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) 28px;
+}
+.ach-metric-row.head {
+  font-size: var(--fs-xs);
+  color: var(--faint);
+  font-weight: 600;
+}
+
+/* the account chip that opens a menu (front desk header, task page) */
+.acct {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.acct-btn {
+  gap: 4px;
+  cursor: pointer;
+  font-family: inherit;
+}
+.acct-btn:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--border);
+}
+.acct-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.acct-menu {
+  top: calc(100% + 4px);
+  bottom: auto;
+  left: 0;
+  min-width: 180px;
+}
+.acct-menu button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.acct-check {
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  color: var(--accent);
+}
+.acct-problem {
+  color: var(--danger);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.acct-line {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+
+/* Needs you: the little x, and the "clear older" link */
+.ny-dismiss {
+  width: 22px;
+  height: 22px;
+  color: var(--faint);
+}
+.drawer-head .link-btn {
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  color: var(--muted);
+}
+.drawer-head .link-btn:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+/* settings: move idle sessions to another login */
+.st-move {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.st-move-lines {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+
 /* ---------- welcome sheet, settings groups, logins, bring-in screen (v0.8.0) ---------- */
 .sheet.sheet-narrow {
   width: min(520px, calc(100vw - 48px));

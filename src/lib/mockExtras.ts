@@ -2,7 +2,7 @@
  * Browser stand-in for search and achievements. Used only outside Tauri, through mockApi.
  * All names are made up.
  */
-import type { Achievement, SearchHit, SearchKind } from "./types";
+import type { Achievement, AchievementInput, AchievementsPage, GoalState, SearchHit, SearchKind } from "./types";
 import type { makeRecord } from "./mockDesk";
 
 type MockRecord = ReturnType<typeof makeRecord>;
@@ -42,24 +42,42 @@ export function makeExtras(record: MockRecord) {
         .slice(0, limit);
     },
 
-    async achievementsList(): Promise<Achievement[]> {
+    async achievementsList(): Promise<AchievementsPage> {
       await wait();
-      return record.extra.achievements.slice().sort((a, b) => b.happened_on.localeCompare(a.happened_on)).map((a) => ({ ...a }));
+      return {
+        goals: record.extra.goals.filter((g) => g.state !== "dropped").map((g) => ({ ...g, tasks: g.tasks.map((x) => ({ ...x })) })),
+        achievements: record.extra.achievements.slice().sort((a, b) => b.happened_on.localeCompare(a.happened_on)).map((a) => ({ ...a })),
+      };
     },
 
-    async achievementSave(id: string | null, title: string, background: string, value: string, happenedOn: string): Promise<Achievement> {
+    async achievementSave(input: AchievementInput): Promise<Achievement> {
       await wait();
-      if (!title.trim()) throw "Give it a title.";
+      if (!input.title.trim()) throw "Give it a title.";
       const list = record.extra.achievements;
-      if (id === null) {
-        const a: Achievement = { id: `ach-new-${list.length + 1}`, task_id: null, slug: null, task_title: "", space: "", title: title.trim(), background: background.trim(), value: value.trim(), happened_on: happenedOn, status: "kept", files: [], messages: 0 };
+      const goal = record.extra.goals.find((g) => g.id === input.goal_id);
+      const fields = {
+        goal_id: input.goal_id,
+        goal_title: goal?.title ?? null,
+        title: input.title.trim(),
+        summary: input.summary.trim(),
+        background: input.background.trim(),
+        did: input.did.trim(),
+        value: input.value.trim(),
+        helped: input.helped.trim(),
+        metrics: input.metrics.map((m) => ({ ...m })),
+        links: input.links.map((l) => ({ ...l })),
+        started_on: input.started_on,
+        happened_on: input.happened_on,
+      };
+      if (input.id === null) {
+        const a: Achievement = { id: `ach-new-${list.length + 1}`, status: "kept", tasks: [], ...fields };
         list.push(a);
         record.notifyChanged();
         return { ...a };
       }
-      const a = list.find((x) => x.id === id);
+      const a = list.find((x) => x.id === input.id);
       if (!a) throw "That achievement is gone.";
-      Object.assign(a, { title: title.trim(), background: background.trim(), value: value.trim(), happened_on: happenedOn });
+      Object.assign(a, fields);
       record.notifyChanged();
       return { ...a };
     },
@@ -71,6 +89,23 @@ export function makeExtras(record: MockRecord) {
       if (i < 0) throw "That achievement is gone.";
       if (keep) list[i].status = "kept";
       else list.splice(i, 1);
+      record.notifyChanged();
+    },
+
+    async goalDecide(id: string, keep: boolean): Promise<void> {
+      await wait();
+      const g = record.extra.goals.find((x) => x.id === id);
+      if (!g) throw "That piece of work is gone.";
+      g.state = keep ? "active" : "dropped";
+      record.notifyChanged();
+    },
+
+    async goalSetState(id: string, state: GoalState): Promise<void> {
+      await wait();
+      const g = record.extra.goals.find((x) => x.id === id);
+      if (!g) throw "That piece of work is gone.";
+      g.state = state;
+      if (state === "done" && !g.finished_on) g.finished_on = new Date().toISOString().slice(0, 10);
       record.notifyChanged();
     },
   };

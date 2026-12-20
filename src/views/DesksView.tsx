@@ -1,6 +1,7 @@
 import { ArrowDown, ChevronRight, Clock, MessagesSquare, MoreHorizontal, Pencil, Plus, SquareTerminal, X } from "lucide-react";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as api from "../lib/api";
+import { AccountMenu } from "../components/AccountMenu";
 import { Button } from "../components/Button";
 import { ChatItemView } from "../components/chat/ChatItemView";
 import { Composer } from "../components/chat/Composer";
@@ -189,6 +190,34 @@ function InTerminalNotice({ deskId }: { deskId: string }) {
   );
 }
 
+/** The account chip in a desk's header. With more than one login it is a menu; a refusal shows next to it. */
+function DeskAccount({ desk }: { desk: Desk }) {
+  const setAccount = useDesks((s) => s.setAccount);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  useEffect(() => setProblem(null), [desk.id]);
+  return (
+    <>
+      <AccountMenu
+        current={desk.account}
+        disabled={busy}
+        label="Login for this front desk"
+        onPick={async (account) => {
+          setBusy(true);
+          setProblem(null);
+          setProblem(await setAccount(desk.id, account));
+          setBusy(false);
+        }}
+      />
+      {problem && (
+        <span className="acct-problem" role="alert">
+          {problem}
+        </span>
+      )}
+    </>
+  );
+}
+
 /** The small clock in a desk's header: how many schedules send to it, and a closed fold that lists them. */
 function DeskSchedules({ desk }: { desk: Desk }) {
   const all = useSchedules((s) => s.items);
@@ -289,7 +318,7 @@ function Conversation({ desk }: { desk: Desk }) {
         <DeskDot state={working ? "working" : desk.state} />
         <span className="conv-name">{desk.name}</span>
         <span className="conv-state">{STATE_LABEL[working ? "working" : desk.state]}</span>
-        {desk.account && <span className="chip">Account {desk.account}</span>}
+        <DeskAccount desk={desk} />
         <DeskSchedules desk={desk} />
       </header>
       <div className="conv-scroll" ref={scroller} onScroll={onScroll}>

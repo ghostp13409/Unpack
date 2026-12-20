@@ -18,6 +18,35 @@ export interface WhatsNewEntry {
 
 export const WHATS_NEW: WhatsNewEntry[] = [
   {
+    version: "0.10.0",
+    items: [
+      {
+        title: "No more flashing windows",
+        text: "Unpack used to make small black windows flash on the screen every few seconds while it talked to Herdr, and sometimes they pulled you out of what you were doing. They are gone. When Herdr is not running, Unpack now waits half a minute before it looks again.",
+      },
+      {
+        title: "Dismiss what you do not need",
+        text: "Every card under Needs you has a small x. Press it and the card goes away. If a session was waiting for your answer, it simply gets no answer. When the list has things that are more than a week old, Clear older than a week takes them all off at once. A session that is stuck shows again if it gets stuck a second time.",
+      },
+      {
+        title: "Switch a front desk's Claude account",
+        text: "At the top of a front desk, the account name is now a small menu. Pick the other account and the next message goes out on it. It waits until the front desk has finished its answer, and it will not switch while the desk is open in Herdr.",
+      },
+      {
+        title: "Switch a task's Claude account",
+        text: "A task page has the same menu for its open session. Unpack closes the session when it is idle, opens it again on the account you picked, and carries the conversation over. Settings, under Claude logins, has a button to move all your idle sessions to one account in one go.",
+      },
+      {
+        title: "Achievements now follow big pieces of work",
+        text: "An achievement is a result you can show in a review, and it usually comes from weeks of work, not one task. When a front desk sees a big piece of work start, it asks you on the Achievements page whether to follow it. When the work is finished, it writes the achievement for your yes. Small notes from single sessions are kept quietly as proof and no longer fill the page.",
+      },
+      {
+        title: "Open an achievement to see the detail",
+        text: "Each achievement has the problem, what you did, the result and who it helped, with the real numbers where there are any, and plain before-and-after bars. You can edit every part, add links as evidence, and copy one achievement, or all of them, as plain text for your review. The front desk now looks for new ones by itself every ten days, once you say yes to that schedule.",
+      },
+    ],
+  },
+  {
     version: "0.9.0",
     items: [
       {

@@ -4,7 +4,7 @@
 //! (the terminal version's agent commands take the pane id). Every call goes through `herdr <group> <command>`,
 //! which answers in JSON (`{"id", "result": {...}}`, or `{"id", "error": {"code", "message"}}` on stderr).
 
-use super::herdr::{find_program, run, run_for, screen_tail, usual_folders, HSpace, HTab, HTerm, Herdr, HerdrApp, Started, GET_HERDR, OPEN_HERDR};
+use super::herdr::{find_program, run, run_for, screen_tail, usual_folders, DownMemory, HSpace, HTab, HTerm, Herdr, HerdrApp, Started, GET_HERDR, OPEN_HERDR};
 use super::cfg_get;
 use rusqlite::Connection;
 use serde_json::Value;
@@ -122,6 +122,8 @@ impl HerdrTui {
     }
 }
 
+static TUI_DOWN: DownMemory = DownMemory::new();
+
 impl Herdr for HerdrTui {
     fn list(&self) -> Result<Vec<HSpace>, String> {
         let program = self.program.clone().ok_or_else(|| GET_HERDR.to_string())?;
@@ -130,7 +132,7 @@ impl Herdr for HerdrTui {
             args.extend(["--session", s.as_str()]);
         }
         args.extend(["api", "snapshot"]);
-        run(program, &args).and_then(|t| parse_snapshot(&t)).map_err(|e| format!("{OPEN_HERDR} ({e})"))
+        TUI_DOWN.through(|| run(program, &args).and_then(|t| parse_snapshot(&t)).map_err(|e| format!("{OPEN_HERDR} ({e})")))
     }
     fn new_space(&self, name: &str, folder: &str, tab: &str, argv: &[String]) -> Result<Started, String> {
         let made = self.call(&["workspace", "create", "--cwd", folder, "--label", name, "--no-focus"])?;

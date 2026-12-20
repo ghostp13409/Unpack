@@ -523,6 +523,23 @@ pub fn mark_seen(conn: &Connection, entry_id: &str) -> Result<(), String> {
     .map_err(db_err)
 }
 
+/// The owner dismisses a question, result or guide: it leaves Needs you, and nobody is told about it again.
+/// A question stays unanswered; a session that waits on it gets nothing. An unknown id is an error.
+pub fn dismiss_entry(conn: &Connection, entry_id: &str) -> Result<(), String> {
+    let tx = begin(conn)?;
+    let entry = query_entries(&tx, "WHERE id = ?1", &[&entry_id])?.pop().ok_or("That entry does not exist.")?;
+    if !matches!(entry.kind, EntryKind::Question | EntryKind::Result | EntryKind::Guide) {
+        return Err("Only a question, a result or a guide can be dismissed.".to_string());
+    }
+    // Only what still waits: an answered question or a seen result is already gone from Needs you.
+    tx.execute("UPDATE entries SET state = 'dismissed' WHERE id = ?1 AND (state IS NULL OR state = 'open')", [entry_id]).map_err(db_err)?;
+    if entry.kind == EntryKind::Question && open_questions(&tx, Some(&entry.task_id))?.is_empty() {
+        let live = live_session(&tx, &entry.task_id)?.is_some();
+        tx.execute("UPDATE tasks SET work_state = ?1 WHERE id = ?2 AND work_state = 'needs_you'", params![if live { "running" } else { "parked" }, entry.task_id]).map_err(db_err)?;
+    }
+    tx.commit().map_err(db_err)
+}
+
 fn query_entries(conn: &Connection, tail: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Entry>, String> {
     let mut stmt = conn.prepare(&format!("SELECT {ENTRY_COLS} FROM entries {tail}")).map_err(db_err)?;
     let rows = stmt.query_map(args, row_to_entry).map_err(db_err)?;
@@ -604,7 +621,7 @@ fn task_filter(task_ids: &[String]) -> String {
 /// Messages for `side` that nobody has taken yet, without taking them.
 pub fn peek_undelivered(conn: &Connection, side: Side, task_ids: &[String]) -> Result<Vec<Entry>, String> {
     let sql = format!(
-        "SELECT {ENTRY_COLS} FROM entries WHERE delivered_at IS NULL AND kind IN {}{} ORDER BY created_at, rowid",
+        "SELECT {ENTRY_COLS} FROM entries WHERE delivered_at IS NULL AND (state IS NULL OR state != 'dismissed') AND kind IN {}{} ORDER BY created_at, rowid",
         side_kinds(side),
         task_filter(task_ids)
     );
@@ -641,7 +658,7 @@ pub fn take_undelivered(conn: &Connection, side: Side, task_ids: &[String]) -> R
     Ok(taken)
 }
 
-// ---- files, sources, watches, achievements ----
+// ---- files, sources, watches ----
 
 pub fn add_file(conn: &Connection, task_id: &str, path: &str, title: &str, summary: &str) -> Result<(), String> {
     let tx = begin(conn)?;
@@ -733,16 +750,6 @@ pub fn mark_watches_checked(conn: &Connection) -> Result<(), String> {
     conn.execute("UPDATE watches SET last_checked = ?1 WHERE state = 'open'", [now_iso()]).map(|_| ()).map_err(db_err)
 }
 
-pub fn suggest_achievement(conn: &Connection, task_id: &str, title: &str, background: &str, value: &str) -> Result<String, String> {
-    let id = new_id();
-    conn.execute(
-        "INSERT INTO achievements (id, task_id, title, background, value, happened_on) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![id, task_id, title, background, value, &now_iso()[..10]],
-    )
-    .map_err(db_err)?;
-    Ok(id)
-}
-
 // ---- sessions ----
 
 const SESSION_COLS: &str = "id, task_id, claude_session_id, account, terminal, pane, tab, started_at, last_active_at, last_stop_at, last_write_at, transcript_offset, waiter_seen_at, park_requested_at, ended_at, end_reason";
@@ -817,6 +824,11 @@ pub fn set_brought_in(conn: &Connection, id: &str) -> Result<(), String> {
 }
 
 /// True when the task's live session was brought in from Herdr (see `set_brought_in`).
+/// The login a session runs under now (`""` is the plain `claude` command).
+pub fn set_session_account(conn: &Connection, id: &str, account: &str) -> Result<(), String> {
+    conn.execute("UPDATE sessions SET account = ?1 WHERE id = ?2", params![account, id]).map(|_| ()).map_err(db_err)
+}
+
 pub fn live_session_brought_in(conn: &Connection, task_id: &str) -> Result<bool, String> {
     conn.query_row("SELECT EXISTS (SELECT 1 FROM sessions WHERE task_id = ?1 AND ended_at IS NULL AND brought_in = 1)", [task_id], |r| r.get(0)).map_err(db_err)
 }

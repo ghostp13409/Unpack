@@ -167,7 +167,7 @@ fn search_survives_operators() {
 }
 
 #[test]
-fn sources_and_achievements_are_stored() {
+fn sources_and_wins_are_stored() {
     let conn = open_memory().unwrap();
     let t = create_task(&conn, "Atlas", "One").unwrap();
     let sid = add_source(&conn, "chat", Some("Alex Morgan"), "Can you look at the importer?", None).unwrap();
@@ -175,8 +175,8 @@ fn sources_and_achievements_are_stored() {
     ask.source_id = Some(&sid);
     add_entry(&conn, &ask).unwrap();
     assert_eq!(get_source(&conn, &sid).unwrap().unwrap().sender.as_deref(), Some("Alex Morgan"));
-    suggest_achievement(&conn, &t.task.id, "Importer fixed", "It dropped rows", "No more lost data").unwrap();
-    let n: i64 = conn.query_row("SELECT count(*) FROM achievements WHERE status = 'suggested'", [], |r| r.get(0)).unwrap();
+    crate::record::goals::add_win(&conn, &t.task.id, "Importer fixed", "It dropped rows", "No more lost data").unwrap();
+    let n: i64 = conn.query_row("SELECT count(*) FROM achievements WHERE status = 'win'", [], |r| r.get(0)).unwrap();
     assert_eq!(n, 1);
 }
 

@@ -15,10 +15,18 @@ describe("whatsNew", () => {
       expect(item.text.trim()).not.toBe("");
     }
   });
-  it("lists 0.9.0 first, in plain words", () => {
-    expect(WHATS_NEW[0].version).toBe("0.9.0");
-    expect(WHATS_NEW[0].items.length).toBeGreaterThanOrEqual(3);
+  it("lists 0.10.0 first, in plain words", () => {
+    expect(WHATS_NEW[0].version).toBe("0.10.0");
+    expect(WHATS_NEW[0].items.length).toBeGreaterThanOrEqual(5);
     for (const item of WHATS_NEW[0].items) {
+      expect(item.title.trim()).not.toBe("");
+      expect(item.text.trim()).not.toBe("");
+    }
+  });
+  it("keeps 0.9.0 in plain words", () => {
+    const entry = WHATS_NEW.find((e) => e.version === "0.9.0")!;
+    expect(entry.items.length).toBeGreaterThanOrEqual(3);
+    for (const item of entry.items) {
       expect(item.title.trim()).not.toBe("");
       expect(item.text.trim()).not.toBe("");
     }
