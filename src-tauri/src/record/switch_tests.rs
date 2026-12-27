@@ -16,7 +16,10 @@ impl Pace for Quick {
 }
 
 const CLAUDE_UI: &str = "Atlas - Move the data\n> \n? for shortcuts";
-const PROMPT: &str = "Goodbye!\nPS C:\\work\\atlas> ";
+/// The shell's prompt on this computer, as far as its sign.
+const AT: &str = if cfg!(windows) { "PS C:\\work\\atlas> " } else { "sam@mac atlas % " };
+const PROMPT: &str = if cfg!(windows) { "Goodbye!\nPS C:\\work\\atlas> " } else { "Goodbye!\nsam@mac atlas % " };
+const POSIX: bool = !cfg!(windows);
 
 fn temp_dir() -> PathBuf {
     let dir = std::env::temp_dir().join(format!("unpack-switch-{}", crate::models::new_id()));
@@ -44,17 +47,21 @@ fn after_start(h: &FakeHerdr) -> Vec<String> {
 fn a_plain_switch_leaves_claude_and_resumes_on_the_other_login() {
     let (conn, h, dir, rec) = setup();
     let claude_id = live_session(&conn, &rec.task.id).unwrap().unwrap().claude_session_id.unwrap();
-    let line = resume_line(&conn, &rec, &dir, "", "b", &claude_id);
+    let line = resume_line(&conn, &rec, &dir, "", "b", &claude_id, POSIX);
     *h.triggers.borrow_mut() = vec![
         ("keys t1 enter".into(), PROMPT.into()),
-        ("send t1".into(), format!("PS C:\\work\\atlas> {line}\nAtlas - Move the data\n? for shortcuts")),
+        ("send t1".into(), format!("{AT}{line}\nAtlas - Move the data\n? for shortcuts")),
     ];
     let now = Utc::now();
     let out = switch_account_with(&conn, &h, &dir, "move-the-data", "b", now, &Quick::default()).unwrap();
     assert_eq!(out, "Moved to login b.");
     assert_eq!(after_start(&h), ["keys t1 esc", "keys t1 ctrl+c", "keys t1 / e x i t", "keys t1 enter", &format!("send t1 {line}")]);
-    assert!(line.starts_with("$env:CLAUDE_CONFIG_DIR='C:/accounts/b'; claude --settings '"), "{line}");
-    assert!(line.ends_with(&format!("-n 'Atlas - Move the data' --resume {claude_id}")), "{line}");
+    let windows = resume_line(&conn, &rec, &dir, "", "b", &claude_id, false);
+    assert!(windows.starts_with("$env:CLAUDE_CONFIG_DIR='C:/accounts/b'; claude --settings '"), "{windows}");
+    assert!(windows.ends_with(&format!("-n 'Atlas - Move the data' --resume {claude_id}")), "{windows}");
+    let posix = resume_line(&conn, &rec, &dir, "", "b", &claude_id, true);
+    assert!(posix.starts_with("export CLAUDE_CONFIG_DIR='C:/accounts/b'; claude --settings '"), "{posix}");
+    assert!(posix.ends_with(&format!("-n 'Atlas - Move the data' --resume {claude_id}; {PRINT_CLOSED}")), "{posix}");
     assert!(line.contains("task-settings.json"), "{line}");
     assert_eq!(live_session(&conn, &rec.task.id).unwrap().unwrap().account.as_deref(), Some("b"));
     let held = cfg_get(&conn, "record.last_sweep_at").expect("the sweep is kept away while the tab is swapped");
@@ -111,7 +118,7 @@ fn a_stuck_session_is_let_go_of_first_and_a_stuck_exit_is_left_alone() {
 #[test]
 fn the_copy_prompts_are_answered_only_when_they_are_where_expected() {
     let (conn, h, dir, rec) = setup();
-    let ask = "PS C:\\work\\atlas> $env:CLAUDE_CONFIG_DIR='C:/accounts/b'; claude --settings 'x'";
+    let ask = if cfg!(windows) { "PS C:\\work\\atlas> $env:CLAUDE_CONFIG_DIR='C:/accounts/b'; claude --settings 'x'" } else { "sam@mac atlas % export CLAUDE_CONFIG_DIR='C:/accounts/b'; claude --settings 'x'" };
     *h.triggers.borrow_mut() = vec![
         ("keys t1 enter".into(), PROMPT.into()),
         ("send t1".into(), format!("{ask}\nThis conversation belongs to another account.\n  Continue here\n\u{276f} Copy to this account")),
@@ -143,10 +150,12 @@ fn a_login_with_no_config_folder_clears_the_old_one() {
     let (conn, _h, dir, rec) = setup();
     cfg_set(&conn, "record.account_cmd.a", "claude-a").unwrap();
     cfg_set(&conn, "record.subagent_model", "sonnet").unwrap();
-    let line = resume_line(&conn, &rec, &dir, "b", "a", "c0ffee");
+    let line = resume_line(&conn, &rec, &dir, "b", "a", "c0ffee", false);
     assert!(line.starts_with("$env:CLAUDE_CODE_SUBAGENT_MODEL='sonnet'; Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue; claude-a --settings '"), "{line}");
-    let plain = resume_line(&conn, &rec, &dir, "", "a", "c0ffee");
+    let plain = resume_line(&conn, &rec, &dir, "", "a", "c0ffee", false);
     assert!(!plain.contains("Remove-Item"), "the standard login had no folder to clear: {plain}");
+    let posix = resume_line(&conn, &rec, &dir, "b", "a", "c0ffee", true);
+    assert!(posix.starts_with("export CLAUDE_CODE_SUBAGENT_MODEL='sonnet'; unset CLAUDE_CONFIG_DIR; claude-a --settings '"), "{posix}");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -159,7 +168,7 @@ fn only_idle_sessions_on_another_login_are_moved_together() {
     *h.screen.borrow_mut() = CLAUDE_UI.to_string();
     *h.triggers.borrow_mut() = vec![
         ("keys t1 enter".into(), PROMPT.into()),
-        ("send t1".into(), "PS C:\\work\\atlas> $env:CLAUDE_CONFIG\nready\n? for shortcuts".into()),
+        ("send t1".into(), format!("{AT}{}\nready\n? for shortcuts", if POSIX { "export CLAUDE_CONFIG" } else { "$env:CLAUDE_CONFIG" })),
     ];
     let lines = switch_all(&conn, &h, &dir, "b", Utc::now(), &Quick::default()).unwrap();
     assert_eq!(lines, ["Move the data: Moved to login b."], "the working one is left; {:?}", h.calls.borrow());
@@ -173,12 +182,17 @@ fn only_idle_sessions_on_another_login_are_moved_together() {
 
 #[test]
 fn the_screen_readers_follow_the_prompt_and_the_pointer() {
-    assert!(at_prompt("Goodbye!\n\nPS C:\\work> \n\n"));
-    assert!(!at_prompt("PS C:\\work> claude --resume x"));
-    assert!(!at_prompt("? for shortcuts"));
+    assert!(at_prompt("Goodbye!\n\nPS C:\\work> \n\n", false));
+    assert!(!at_prompt("PS C:\\work> claude --resume x", false));
+    assert!(!at_prompt("? for shortcuts", false));
+    assert!(at_prompt("Goodbye!\nsam@mac atlas % \n\n", true) && at_prompt("x\nbash-5.2$", true) && at_prompt("mac:atlas sam $", true));
+    assert!(at_prompt(&format!("Goodbye!\n{CLOSED_MARK}\n~/atlas on main\n\u{276f}"), true), "any prompt under the mark");
+    assert!(!at_prompt("> \n? for shortcuts", true) && !at_prompt("Context left: 12%", true) && !at_prompt("", true));
+    assert!(!at_prompt(&format!("sam@mac % claude; {PRINT_CLOSED}\nAtlas\n> \n? for shortcuts"), true), "the typed command is not the mark");
     let screen = "old ui\n? for shortcuts\nPS C:\\w> claude --settings 'x'\nCopied to b";
-    assert_eq!(after_command(screen, "claude --settin", 16), ["Copied to b"], "older text above the typed command is ignored");
-    assert_eq!(after_command("only this", "claude --settin", 16), ["only this"]);
+    assert_eq!(after_command(screen, "claude --settin", 16, false), ["Copied to b"], "older text above the typed command is ignored");
+    assert_eq!(after_command("only this", "claude --settin", 16, false), ["only this"]);
+    assert_eq!(after_command("? for shortcuts\nsam@mac w % export CLAUDE_CON\nCopied to b", "export CLAUDE_CO", 16, true), ["Copied to b"]);
     assert!(selected_is(&["  Cancel".to_string(), "\u{276f} Copy to this account".to_string()], "Copy to"));
     assert!(!selected_is(&["\u{276f} Cancel".to_string(), "  Copy to this account".to_string()], "Copy to"));
 }

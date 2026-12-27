@@ -70,7 +70,7 @@ function textOf(node: ReactNode): string {
  * chips. Links open in the system browser; paths open in the file panel. Raw HTML
  * in the text is shown as text, never rendered.
  */
-export function Markdown({ text, baseDir }: { text: string; baseDir?: string }) {
+export function Markdown({ text, baseDir, plainPaths }: { text: string; baseDir?: string; /** Show paths as written, not as file chips. */ plainPaths?: boolean }) {
   const openFile = useRecord((s) => s.openFile);
 
   const components: Components = {
@@ -113,7 +113,7 @@ export function Markdown({ text, baseDir }: { text: string; baseDir?: string }) 
 
   return (
     <div className="md">
-      <ReactMarkdown remarkPlugins={[remarkGfm, remarkPaths]} components={components} urlTransform={urlTransform}>
+      <ReactMarkdown remarkPlugins={plainPaths ? [remarkGfm] : [remarkGfm, remarkPaths]} components={components} urlTransform={urlTransform}>
         {text}
       </ReactMarkdown>
     </div>

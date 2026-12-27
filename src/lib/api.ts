@@ -8,6 +8,9 @@ import type {
   Change,
   Desk,
   DeskEvent,
+  DeskPage,
+  DraftAction,
+  Explanation,
   FileView,
   GoalState,
   Home,
@@ -15,6 +18,8 @@ import type {
   ImportDone,
   ImportItem,
   ImportName,
+  Listener,
+  ListenerDraft,
   NewTask,
   Note,
   OpenIn,
@@ -60,7 +65,7 @@ type MockFn = (m: MockModule["mockApi"], a: Record<string, unknown>) => Promise<
 const MOCK_MAP: Record<string, MockFn> = {
   list_tasks: (m, a) => m.listTasks(a.includeDone as boolean),
   get_task_detail: (m, a) => m.getTaskDetail(a.id as string),
-  create_task: (m, a) => m.createTask(a.new as NewTask),
+  create_task: (m, a) => m.createTask(a.new as NewTask, a.start as boolean | undefined),
   update_task: (m, a) => m.updateTask(a.id as string, a.patch as TaskPatch),
   add_note: (m, a) => m.addNote(a.taskId as string, a.body as string),
   delete_note: (m, a) => m.deleteNote(a.id as string),
@@ -110,6 +115,11 @@ const MOCK_MAP: Record<string, MockFn> = {
   profile_get: (m) => m.profileGet(),
   profile_save: (m, a) => m.profileSave(a.profile as Profile),
   terminal_check: (m) => m.terminalCheck(),
+  listener_list: (m) => m.listenerList(),
+  listener_save: (m, a) => m.listenerSave(a.draft as ListenerDraft),
+  listener_delete: (m, a) => m.listenerDelete(a.id as string),
+  listener_decide: (m, a) => m.listenerDecide(a.id as string, a.add as boolean),
+  listener_check: (m, a) => m.listenerCheck(a.id as string),
   schedule_list: (m) => m.scheduleList(),
   schedule_save: (m, a) => m.scheduleSave(a.draft as ScheduleDraft),
   schedule_delete: (m, a) => m.scheduleDelete(a.id as string),
@@ -119,7 +129,10 @@ const MOCK_MAP: Record<string, MockFn> = {
   desk_create: (m, a) => m.deskCreate(a.name as string | undefined, a.account as string | undefined),
   desk_rename: (m, a) => m.deskRename(a.id as string, a.name as string),
   desk_close: (m, a) => m.deskClose(a.id as string),
-  desk_history: (m, a) => m.deskHistory(a.id as string),
+  desk_history: (m, a) => m.deskHistory(a.id as string, a.before as number | undefined, a.limit as number | undefined),
+  desk_event_full: (m, a) => m.deskEventFull(a.seq as number),
+  draft_decide: (m, a) => m.draftDecide(a.entryId as string, a.action as DraftAction, a.text as string | undefined),
+  question_explain: (m, a) => m.questionExplain(a.entryId as string, a.again as boolean),
   desk_send: (m, a) => m.deskSend(a.id as string, a.text as string),
   desk_stop: (m, a) => m.deskStop(a.id as string),
   desk_permission: (m, a) => m.deskPermission(a.id as string, a.decision as PermissionDecision),
@@ -128,7 +141,8 @@ const MOCK_MAP: Record<string, MockFn> = {
 
 export const listTasks = (includeDone: boolean) => invoke<Task[]>("list_tasks", { includeDone });
 export const getTaskDetail = (id: string) => invoke<TaskDetail>("get_task_detail", { id });
-export const createTask = (task: NewTask) => invoke<Task>("create_task", { new: task });
+/** A new top-level task gets a session at once unless `start` is false. */
+export const createTask = (task: NewTask, start?: boolean) => invoke<Task>("create_task", { new: task, start });
 export const updateTask = (id: string, patch: TaskPatch) => invoke<Task>("update_task", { id, patch });
 export const addNote = (taskId: string, body: string) => invoke<Note>("add_note", { taskId, body });
 export const deleteNote = (id: string) => invoke<void>("delete_note", { id });
@@ -206,12 +220,26 @@ export const scheduleDecide = (id: string, add: boolean) => invoke<void>("schedu
 /** Runs it now. */
 export const scheduleRun = (id: string) => invoke<void>("schedule_run", { id });
 
+// ---- message watch ----
+export const listenerList = () => invoke<Listener[]>("listener_list");
+export const listenerSave = (draft: ListenerDraft) => invoke<Listener>("listener_save", { draft });
+export const listenerDelete = (id: string) => invoke<void>("listener_delete", { id });
+/** A suggested watch becomes `on` (add) or is removed. */
+export const listenerDecide = (id: string, add: boolean) => invoke<void>("listener_decide", { id, add });
+/** Looks now; says what came of it. */
+export const listenerCheck = (id: string) => invoke<string>("listener_check", { id });
+
 // ---- front desks ----
 export const deskList = () => invoke<Desk[]>("desk_list");
 export const deskCreate = (name?: string, account?: string) => invoke<Desk>("desk_create", { name, account });
 export const deskRename = (id: string, name: string) => invoke<void>("desk_rename", { id, name });
 export const deskClose = (id: string) => invoke<void>("desk_close", { id });
-export const deskHistory = (id: string) => invoke<DeskEvent[]>("desk_history", { id });
+/** The newest page of events, or the page before `before` (a seq). */
+export const deskHistory = (id: string, before?: number, limit?: number) => invoke<DeskPage>("desk_history", { id, before, limit });
+export const deskEventFull = (seq: number) => invoke<DeskEvent>("desk_event_full", { seq });
+/** `text` is the edited message (send) or what to change (change). */
+export const draftDecide = (entryId: string, action: DraftAction, text?: string) => invoke<void>("draft_decide", { entryId, action, text });
+export const questionExplain = (entryId: string, again: boolean) => invoke<Explanation>("question_explain", { entryId, again });
 export const deskSend = (id: string, text: string) => invoke<void>("desk_send", { id, text });
 export const deskStop = (id: string) => invoke<void>("desk_stop", { id });
 export const deskPermission = (id: string, decision: PermissionDecision) => invoke<void>("desk_permission", { id, decision });

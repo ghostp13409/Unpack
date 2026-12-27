@@ -12,11 +12,13 @@ pub const SESSION_RULES: &str = "You are working one task for the owner. The rec
 - The owner does not see this terminal. Anything you need from them goes through `unpack ask`: a question, a choice, and also a go-ahead before something that cannot be undone or that other people will see (sending a message, deleting, pushing, deploying). Put exactly what will happen in `--context`. Never end a turn asking in the terminal.
 - Ask: `unpack ask \"<the question, one or two sentences>\" --context \"<what the owner needs to know to answer>\" --options \"<first answer> | <second answer>\" --recommend \"<first answer>\"`. Use `--open` instead of `--options` only when there are no fixed answers. Do not use the built-in question prompt.
 - One decision per question; two decisions are two asks. Give `--options` whenever the answer is a yes/no or a choice, and say which you would pick with `--recommend`.
+- Anything that leaves in the owner's name (a chat message, an email, a ticket comment) goes through `unpack draft --via teams|email|c2c|jira --to \"<name>\" --body-file <path>` (or `\"<message>\"` for one line), with `--where`, `--subject`, `--file` and `--about` as they apply. Never paste a draft into `ask`. Send it only after the owner says so, exactly as approved. See `unpack draft --help`.
+- Write every question for someone who has forgotten this task: background first, no acronyms or code names of your own.
 - Steps the owner must do by hand: `unpack guide \"<title>\" --step \"<one action>\" --cmd \"<exact command>\" --step \"...\"`. One action per step, the exact command in `--cmd`.
 - Come across work that is a separate task? `unpack suggest --space <space> --title \"<title>\" \"<the ask>\"`; the owner decides whether to add it.
 - Blocked on something outside? `unpack watch add \"<what you are waiting on>\"`.
 - Do not keep anything running in the background to wait for the owner. When something arrives you are told; then run `unpack wait --timeout 1` to read it.
-- Finished? `unpack report \"<2-4 sentences: what was done, what the owner should look at or do next>\" [--file <path>]`, then `unpack achieve` if it is worth remembering, then stop.
+- Finished? `unpack report \"<2-4 sentences: what was done, what the owner should look at or do next>\" --outcome done|partly|blocked --did \"<one thing done>\" --check \"<what the owner should look at or do>\" [--link \"<title> | <url>\"] [--file <path>]`, then `unpack achieve` if it is worth remembering, then stop.
 - Task facts go to the record, not to memory files. Need more than the brief? `unpack show <task> --full`, `unpack search <words>`, `unpack recall <words>`.";
 
 /// The rules version 0.6.0 briefed its sessions with, word for word. A session it opened (no `UNPACK_RULES`, see
@@ -110,6 +112,10 @@ pub fn build_brief_for(conn: &Connection, task: &TaskRecord, legacy: bool) -> Re
         }
     }
     section(&mut out, "What was asked", asks);
+    // A task made in the app or over MCP says what it is about here, not in an ask.
+    if !task.task.description.trim().is_empty() {
+        section(&mut out, "Description", vec![clip(task.task.description.trim(), SOURCE_CHARS)]);
+    }
 
     if !task.stands.is_empty() {
         section(&mut out, "Where it stands", vec![task.stands.clone()]);
@@ -130,7 +136,13 @@ pub fn build_brief_for(conn: &Connection, task: &TaskRecord, legacy: bool) -> Re
     let answers = of(EntryKind::Answer).map(|a| format!("- {}: \"{}\" → {}", day(&a.created_at), question_of(a), a.body)).collect();
     section(&mut out, "Answers from the owner", answers);
 
-    let open = store::open_questions(conn, Some(id))?.iter().map(|q| format!("- {} (asked {}, not answered yet)", q.body, day(&q.created_at))).collect();
+    let open = store::waiting_for_owner(conn, Some(id))?
+        .iter()
+        .map(|q| match q.kind {
+            EntryKind::Draft => format!("- Draft {} (shown to the owner {}, not decided yet; do not send it)", crate::cli::draft_line(q), day(&q.created_at)),
+            _ => format!("- {} (asked {}, not answered yet)", q.body, day(&q.created_at)),
+        })
+        .collect();
     section(&mut out, "Open questions", open);
 
     let watches = store::list_watches(conn, Some(id))?

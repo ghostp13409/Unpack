@@ -1437,3 +1437,264 @@
   font-size: var(--fs-sm);
   line-height: 1.55;
 }
+
+/* a draft for the owner to approve */
+.draft {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.draft-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.draft-via {
+  font-weight: 600;
+}
+.draft-about {
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+.draft-meta {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 10px;
+  margin: 0;
+  font-size: var(--fs-sm);
+}
+.draft-meta dt {
+  color: var(--muted);
+}
+.draft-meta dd {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.draft-to {
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  font-weight: 500;
+}
+.draft-subject {
+  font-weight: 600;
+}
+.draft-msg {
+  position: relative;
+  padding: 10px 36px 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  max-height: 420px;
+  overflow: auto;
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+/* Line breaks are sent as written, so they are shown as written. */
+.draft-msg .md p,
+.draft-msg .md li:not(:has(p)) {
+  white-space: pre-line;
+}
+.draft-copy {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+}
+.draft-edit {
+  width: 100%;
+  min-height: 160px;
+  resize: vertical;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+}
+.draft-files {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.draft-file {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.draft-file-name {
+  flex: 1;
+  min-width: 120px;
+  overflow-wrap: anywhere;
+}
+.draft-file.missing .draft-file-name {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+.draft-missing,
+.result-missing {
+  color: var(--danger);
+  font-size: var(--fs-xs);
+}
+.draft-file-actions,
+.draft-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.draft-change {
+  flex: 1;
+  min-width: 180px;
+}
+.draft-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+.draft-note.strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* a result in its parts */
+.result {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.result-outcome {
+  padding: 1px 8px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+.result-outcome.done {
+  color: var(--ok);
+}
+.result-outcome.partly {
+  color: var(--warn);
+}
+.result-outcome.blocked {
+  color: var(--danger);
+}
+.result-part h4,
+.explain-part h4 {
+  margin: 0 0 2px;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+.result-part ul {
+  margin: 0;
+  padding-left: 18px;
+}
+.result-refs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.result-link,
+.explain-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+/* Explain this */
+.explain {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+.explain-toggle {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.explain-toggle:hover {
+  color: var(--text);
+}
+.explain-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  align-self: stretch;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font-size: var(--fs-sm);
+  user-select: text;
+}
+.explain-panel p {
+  margin: 0;
+}
+.explain-part {
+  align-self: stretch;
+}
+.explain-options {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.explain-options li {
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.explain-good {
+  color: var(--ok);
+  font-weight: 600;
+}
+.explain-bad {
+  color: var(--warn);
+  font-weight: 600;
+}
+.explain-words {
+  margin: 0;
+}
+.explain-words div {
+  display: flex;
+  gap: 8px;
+}
+.explain-words dt {
+  font-weight: 600;
+}
+.explain-words dd {
+  margin: 0;
+}
+.explain-wait {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+.explain-error {
+  color: var(--danger);
+}

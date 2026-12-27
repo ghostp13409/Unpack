@@ -19,6 +19,7 @@ import {
   plainLine,
   runningTitles,
   sessionLabel,
+  canStart,
   spaceCountLine,
   spaceSections,
   spaceTone,
@@ -49,6 +50,8 @@ function task(over: Partial<HomeTask>): HomeTask {
     last_result: null,
     steps_done: 0,
     steps_total: 0,
+    starting: false,
+    start_error: null,
     ...over,
   };
 }
@@ -222,8 +225,8 @@ describe("spaceTone and homeSpaces", () => {
 describe("needs you and the all work line", () => {
   it("counts items and suggestions", () => {
     expect(needsYouCount(null)).toBe(0);
-    expect(needsYouCount({ needs_you: [{}, {}] as never, suggestions: [{}] as never, schedule_suggestions: [] })).toBe(3);
-    expect(needsYouCount({ needs_you: [{}] as never, suggestions: [{}] as never, schedule_suggestions: [{}, {}] as never })).toBe(4);
+    expect(needsYouCount({ needs_you: [{}, {}] as never, suggestions: [{}] as never, schedule_suggestions: [], listener_suggestions: [] })).toBe(3);
+    expect(needsYouCount({ needs_you: [{}] as never, suggestions: [{}] as never, schedule_suggestions: [{}, {}] as never, listener_suggestions: [] })).toBe(4);
     expect(needsYouLine(1)).toBe("1 thing needs you");
     expect(needsYouLine(3)).toBe("3 things need you");
   });
@@ -278,7 +281,7 @@ describe("spaceSections", () => {
 });
 
 function row(over: Partial<OverviewTask>): OverviewTask {
-  return { id: "o", slug: "o", title: "Atlas importer", space: "Platform", life: "active", archived: false, stands: null, last_worked_at: ago(day), created_at: ago(30 * day), ...over };
+  return { id: "o", slug: "o", title: "Atlas importer", space: "Platform", life: "active", archived: false, stands: null, last_worked_at: ago(day), created_at: ago(30 * day), starting: false, start_error: null, ...over };
 }
 
 describe("filterOverview and overviewCounts", () => {
@@ -364,4 +367,16 @@ describe("tellNotice", () => {
     expect(tellNotice("opened")).toBe("Sent. A session is opening for it.");
     expect(tellNotice("")).toBe("Sent.");
   });
+});
+
+describe("canStart", () => {
+  const t = { status: "todo" as const, work_state: "none" as const, starting: false, start_error: null };
+  it("offers Start for a task that was never started", () => expect(canStart(t)).toBe(true));
+  it("offers nothing while it starts", () => expect(canStart({ ...t, starting: true })).toBe(false));
+  it("offers Start again after a failed try", () => expect(canStart({ ...t, starting: true, start_error: "Claude was not found." })).toBe(true));
+  it("offers nothing for a parked or finished task", () => {
+    expect(canStart({ ...t, work_state: "parked" })).toBe(false);
+    expect(canStart({ ...t, status: "done" })).toBe(false);
+  });
+  it("shows Starting", () => expect(taskState({ ...t, starting: true }).label).toBe("Starting"));
 });

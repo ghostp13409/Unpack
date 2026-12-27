@@ -4,6 +4,7 @@
 //! The path is always handed over as an argument of its own, never put into a command line.
 
 use crate::record::herdr::Herdr;
+use crate::record::shell::Shell;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
@@ -74,11 +75,15 @@ pub fn find_on_path(names: &[&str], path_var: Option<&OsStr>) -> Option<PathBuf>
 
 /// The program for the setting `record.editor_cmd`: a full path as it is, a bare name looked for on the PATH.
 pub fn editor_program(setting: &str, path_var: Option<&OsStr>) -> PathBuf {
+    editor_on(setting, path_var, cfg!(windows))
+}
+
+fn editor_on(setting: &str, path_var: Option<&OsStr>, windows: bool) -> PathBuf {
     let name = setting.trim().trim_matches('"');
     if name.contains(['/', '\\']) {
         return PathBuf::from(name);
     }
-    let with_ending: Vec<String> = if Path::new(name).extension().is_some() { vec![name.to_string()] } else { ["exe", "cmd", "bat"].iter().map(|e| format!("{name}.{e}")).collect() };
+    let with_ending: Vec<String> = if !windows || Path::new(name).extension().is_some() { vec![name.to_string()] } else { ["exe", "cmd", "bat"].iter().map(|e| format!("{name}.{e}")).collect() };
     let names: Vec<&str> = with_ending.iter().map(String::as_str).collect();
     find_on_path(&names, path_var).unwrap_or_else(|| PathBuf::from(name))
 }
@@ -89,11 +94,49 @@ fn folder_of(path: &Path, is_dir: bool) -> PathBuf {
 
 /// What to do for `how`. `editor` is the setting `record.editor_cmd`; `path_var` is the PATH to look in.
 pub fn plan(how: How, path: &Path, is_dir: bool, editor: Option<&str>, path_var: Option<&OsStr>) -> Plan {
+    if cfg!(target_os = "macos") {
+        let apps: Vec<PathBuf> = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Applications")).into_iter().chain([PathBuf::from("/Applications")]).collect();
+        return mac_plan(how, path, is_dir, editor, path_var, &apps);
+    }
+    windows_plan(how, path, is_dir, editor, path_var)
+}
+
+const VS_CODE: &str = "Visual Studio Code";
+
+/// `plan` on a Mac. `apps` are the Applications folders. A file or folder is shown in Finder the same way as in Explorer.
+pub fn mac_plan(how: How, path: &Path, is_dir: bool, editor: Option<&str>, path_var: Option<&OsStr>, apps: &[PathBuf]) -> Plan {
+    let run = |program: PathBuf, args: Vec<OsString>, fail: String| Plan::Run { cmds: vec![Cmd { program, args, cwd: None, window: false }], fail };
+    let with_app = |app: &str, target: &Path| vec![OsString::from("-a"), OsString::from(app), target.as_os_str().to_owned()];
+    let no_code = "Could not start Visual Studio Code. Set another editor: unpack config set record.editor_cmd \"<program>\"";
+    match how {
+        How::Editor => match editor.map(str::trim).filter(|e| !e.is_empty()) {
+            Some(setting) => {
+                let fail = format!("Could not start the editor \"{setting}\". Set the program to use: unpack config set record.editor_cmd \"<program>\"");
+                let name = setting.trim_matches('"');
+                // An app is a folder: it is opened through `open`, not started as a program.
+                if name.ends_with(".app") {
+                    run(PathBuf::from("open"), with_app(name, path), fail)
+                } else {
+                    run(editor_on(setting, path_var, false), vec![path.as_os_str().to_owned()], fail)
+                }
+            }
+            None => match find_on_path(&["code"], path_var) {
+                Some(code) => run(code, vec![path.as_os_str().to_owned()], no_code.to_string()),
+                None if apps.iter().any(|a| a.join(format!("{VS_CODE}.app")).is_dir()) => run(PathBuf::from("open"), with_app(VS_CODE, path), no_code.to_string()),
+                None => Plan::Open(path.to_path_buf()),
+            },
+        },
+        How::Terminal => run(PathBuf::from("open"), with_app("Terminal", &folder_of(path, is_dir)), "Could not start a terminal.".to_string()),
+        _ => windows_plan(how, path, is_dir, editor, path_var),
+    }
+}
+
+fn windows_plan(how: How, path: &Path, is_dir: bool, editor: Option<&str>, path_var: Option<&OsStr>) -> Plan {
     match how {
         How::Default => Plan::Open(path.to_path_buf()),
         How::Editor => match editor.map(str::trim).filter(|e| !e.is_empty()) {
             Some(setting) => Plan::Run {
-                cmds: vec![Cmd { program: editor_program(setting, path_var), args: vec![path.as_os_str().to_owned()], cwd: None, window: false }],
+                cmds: vec![Cmd { program: editor_on(setting, path_var, true), args: vec![path.as_os_str().to_owned()], cwd: None, window: false }],
                 fail: format!("Could not start the editor \"{setting}\". Set the program to use: unpack config set record.editor_cmd \"<program>\""),
             },
             None => match find_on_path(&["code.exe", "code.cmd", "code.bat"], path_var) {
@@ -129,7 +172,7 @@ pub fn open_in_herdr(herdr: &dyn Herdr, folder: &Path) -> Result<(), String> {
     let spaces = herdr.list()?;
     let name = folder.file_name().map(|n| n.to_string_lossy().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| FILES_SPACE.to_string());
     let dir = folder.to_string_lossy().to_string();
-    let argv: Vec<String> = ["powershell", "-NoLogo"].map(String::from).to_vec();
+    let argv = Shell::here().plain();
     let started = match spaces.iter().find(|s| s.name.eq_ignore_ascii_case(FILES_SPACE)) {
         Some(space) => herdr.new_tab(&space.id, &name, &dir, &argv)?,
         None => herdr.new_space(FILES_SPACE, &dir, &name, &argv)?,
@@ -154,7 +197,6 @@ fn spawn(cmd: &Cmd) -> std::io::Result<()> {
 }
 
 /// Starts the first program that starts.
-#[cfg(windows)]
 pub fn run(cmds: &[Cmd], fail: &str) -> Result<(), String> {
     let mut last = String::new();
     for cmd in cmds {
@@ -167,8 +209,17 @@ pub fn run(cmds: &[Cmd], fail: &str) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-pub fn run(_cmds: &[Cmd], _fail: &str) -> Result<(), String> {
-    Err("Opening this is not supported on this system yet.".to_string())
+fn spawn(cmd: &Cmd) -> std::io::Result<()> {
+    use std::process::Stdio;
+    let mut c = std::process::Command::new(&cmd.program);
+    c.args(&cmd.args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    if let Some(cwd) = &cmd.cwd {
+        c.current_dir(cwd);
+    }
+    let mut child = c.spawn()?;
+    // Waited for on the side, so it does not stay behind as a dead entry in the process list.
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 pub mod cmd {
@@ -229,7 +280,8 @@ mod tests {
         let _ = std::fs::remove_file(&file);
         assert_eq!(check("notes.md"), Err("Give the full path.".to_string()));
         assert_eq!(check(""), Err("Give the full path.".to_string()));
-        assert_eq!(check("C:/projects/no-such-file-here.md"), Err("Could not find \"C:/projects/no-such-file-here.md\".".to_string()));
+        let gone = if cfg!(windows) { "C:/projects/no-such-file-here.md" } else { "/projects/no-such-file-here.md" };
+        assert_eq!(check(gone), Err(format!("Could not find \"{gone}\".")));
         assert!(check("\\\\host\\share\\a.md").unwrap_err().contains("network"));
         assert!(check("//host/share/a.md").unwrap_err().contains("network"));
     }
@@ -241,22 +293,22 @@ mod tests {
         let path_var = std::env::join_paths([bin.clone()]).unwrap();
         let file = Path::new("C:/projects/atlas/src/main.rs");
         // Nothing installed: the system's program.
-        assert_eq!(plan(How::Editor, file, false, None, Some(&path_var)), Plan::Open(file.to_path_buf()));
+        assert_eq!(windows_plan(How::Editor, file, false, None, Some(&path_var)), Plan::Open(file.to_path_buf()));
         // `code` on the PATH, found as a .cmd.
         std::fs::write(bin.join("code.cmd"), "").unwrap();
-        let Plan::Run { cmds, fail } = plan(How::Editor, file, false, None, Some(&path_var)) else { panic!("expected a program") };
+        let Plan::Run { cmds, fail } = windows_plan(How::Editor, file, false, None, Some(&path_var)) else { panic!("expected a program") };
         assert_eq!(cmds, vec![Cmd { program: bin.join("code.cmd"), args: vec![os("C:/projects/atlas/src/main.rs")], cwd: None, window: false }]);
         assert!(fail.contains("record.editor_cmd"));
         // A folder goes to the editor as it is.
-        let Plan::Run { cmds, .. } = plan(How::Editor, Path::new("C:/projects/atlas"), true, Some(""), Some(&path_var)) else { panic!("expected a program") };
+        let Plan::Run { cmds, .. } = windows_plan(How::Editor, Path::new("C:/projects/atlas"), true, Some(""), Some(&path_var)) else { panic!("expected a program") };
         assert_eq!(cmds[0].args, vec![os("C:/projects/atlas")]);
         // The setting wins: a bare name is looked for on the PATH, a full path is used as written, quotes are dropped.
         std::fs::write(bin.join("notepad2.exe"), "").unwrap();
-        let Plan::Run { cmds, fail } = plan(How::Editor, file, false, Some("notepad2"), Some(&path_var)) else { panic!("expected a program") };
+        let Plan::Run { cmds, fail } = windows_plan(How::Editor, file, false, Some("notepad2"), Some(&path_var)) else { panic!("expected a program") };
         assert_eq!((cmds[0].program.clone(), fail.contains("\"notepad2\"")), (bin.join("notepad2.exe"), true));
-        let Plan::Run { cmds, .. } = plan(How::Editor, file, false, Some("\"C:/tools/Edit Pro/edit.exe\""), Some(&path_var)) else { panic!("expected a program") };
+        let Plan::Run { cmds, .. } = windows_plan(How::Editor, file, false, Some("\"C:/tools/Edit Pro/edit.exe\""), Some(&path_var)) else { panic!("expected a program") };
         assert_eq!(cmds[0].program, PathBuf::from("C:/tools/Edit Pro/edit.exe"));
-        let Plan::Run { cmds, .. } = plan(How::Editor, file, false, Some("missing-editor"), Some(&path_var)) else { panic!("expected a program") };
+        let Plan::Run { cmds, .. } = windows_plan(How::Editor, file, false, Some("missing-editor"), Some(&path_var)) else { panic!("expected a program") };
         assert_eq!(cmds[0].program, PathBuf::from("missing-editor"), "left to fail with the message that says how to set it");
         let _ = std::fs::remove_dir_all(bin);
     }
@@ -264,48 +316,73 @@ mod tests {
     #[test]
     fn a_path_with_spaces_and_odd_characters_stays_one_argument() {
         let tricky = Path::new("C:/projects/Atlas & Beacon/a \"b\" $(x).md");
-        let Plan::Run { cmds, .. } = plan(How::Editor, tricky, false, Some("C:/tools/edit.exe"), None) else { panic!("expected a program") };
+        let Plan::Run { cmds, .. } = windows_plan(How::Editor, tricky, false, Some("C:/tools/edit.exe"), None) else { panic!("expected a program") };
         assert_eq!(cmds[0].args, vec![tricky.as_os_str().to_owned()], "one argument, not put into a command line");
-        let Plan::Run { cmds, .. } = plan(How::Terminal, tricky, false, None, None) else { panic!("expected a program") };
+        let Plan::Run { cmds, .. } = windows_plan(How::Terminal, tricky, false, None, None) else { panic!("expected a program") };
         assert_eq!(cmds[0].args[1], Path::new("C:/projects/Atlas & Beacon").as_os_str().to_owned());
     }
 
     #[test]
     fn explorer_selects_a_file_and_opens_a_folder() {
         let file = Path::new("C:/projects/atlas/notes.md");
-        assert_eq!(plan(How::Explorer, file, false, None, None), Plan::Reveal(file.to_path_buf()));
+        assert_eq!(windows_plan(How::Explorer, file, false, None, None), Plan::Reveal(file.to_path_buf()));
         let dir = Path::new("C:/projects/atlas");
-        assert_eq!(plan(How::Explorer, dir, true, None, None), Plan::Open(dir.to_path_buf()));
-        assert_eq!(plan(How::Default, file, false, None, None), Plan::Open(file.to_path_buf()));
+        assert_eq!(windows_plan(How::Explorer, dir, true, None, None), Plan::Open(dir.to_path_buf()));
+        assert_eq!(windows_plan(How::Default, file, false, None, None), Plan::Open(file.to_path_buf()));
     }
 
     #[test]
     fn a_terminal_opens_in_the_folder_with_windows_terminal_first_then_powershell() {
         let file = Path::new("C:/projects/atlas/notes.md");
-        let Plan::Run { cmds, .. } = plan(How::Terminal, file, false, None, None) else { panic!("expected a program") };
+        let Plan::Run { cmds, .. } = windows_plan(How::Terminal, file, false, None, None) else { panic!("expected a program") };
         assert_eq!(cmds.len(), 2);
         assert_eq!((cmds[0].program.clone(), cmds[0].args.clone(), cmds[0].window), (PathBuf::from("wt.exe"), vec![os("-d"), os("C:/projects/atlas")], false));
         assert_eq!((cmds[1].program.clone(), cmds[1].args.clone(), cmds[1].cwd.clone(), cmds[1].window), (PathBuf::from("powershell.exe"), vec![os("-NoLogo"), os("-NoExit")], Some(PathBuf::from("C:/projects/atlas")), true));
-        let Plan::Run { cmds, .. } = plan(How::Terminal, Path::new("C:/projects/atlas"), true, None, None) else { panic!("expected a program") };
+        let Plan::Run { cmds, .. } = windows_plan(How::Terminal, Path::new("C:/projects/atlas"), true, None, None) else { panic!("expected a program") };
         assert_eq!(cmds[0].args, vec![os("-d"), os("C:/projects/atlas")], "a folder is its own folder");
     }
 
     #[test]
+    fn on_a_mac_finder_terminal_and_the_editor_are_opened_through_open() {
+        let base = std::env::temp_dir().join(format!("unpack-open-mac-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let file = Path::new("/projects/atlas/notes.md");
+        let none = std::slice::from_ref(&base);
+        let one = |plan: Plan| {
+            let Plan::Run { cmds, .. } = plan else { panic!("expected a program: {plan:?}") };
+            assert_eq!(cmds.len(), 1);
+            (cmds[0].program.clone(), cmds[0].args.clone())
+        };
+        let open = |args: [&str; 3]| (PathBuf::from("open"), args.map(os).to_vec());
+        assert_eq!(one(mac_plan(How::Terminal, file, false, None, None, none)), open(["-a", "Terminal", "/projects/atlas"]));
+        assert_eq!(mac_plan(How::Explorer, file, false, None, None, none), Plan::Reveal(file.to_path_buf()));
+        assert_eq!(mac_plan(How::Editor, file, false, None, None, none), Plan::Open(file.to_path_buf()), "no editor: the system's program");
+        std::fs::create_dir_all(base.join("Visual Studio Code.app")).unwrap();
+        assert_eq!(one(mac_plan(How::Editor, file, false, None, None, none)), open(["-a", "Visual Studio Code", "/projects/atlas/notes.md"]));
+        assert_eq!(one(mac_plan(How::Editor, file, false, Some("/Applications/Zed.app"), None, none)), open(["-a", "/Applications/Zed.app", "/projects/atlas/notes.md"]));
+        std::fs::write(base.join("code"), "").unwrap();
+        let path_var = std::env::join_paths([base.clone()]).unwrap();
+        assert_eq!(one(mac_plan(How::Editor, file, false, None, Some(&path_var), none)), (base.join("code"), vec![os("/projects/atlas/notes.md")]));
+        assert_eq!(one(mac_plan(How::Editor, file, false, Some("code"), Some(&path_var), none)).0, base.join("code"));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
     fn herdr_gets_the_folder_of_a_file() {
-        assert_eq!(plan(How::Herdr, Path::new("C:/projects/atlas/notes.md"), false, None, None), Plan::Herdr(PathBuf::from("C:/projects/atlas")));
-        assert_eq!(plan(How::Herdr, Path::new("C:/projects/atlas"), true, None, None), Plan::Herdr(PathBuf::from("C:/projects/atlas")));
+        assert_eq!(windows_plan(How::Herdr, Path::new("C:/projects/atlas/notes.md"), false, None, None), Plan::Herdr(PathBuf::from("C:/projects/atlas")));
+        assert_eq!(windows_plan(How::Herdr, Path::new("C:/projects/atlas"), true, None, None), Plan::Herdr(PathBuf::from("C:/projects/atlas")));
     }
 
     #[test]
     fn a_herdr_tab_goes_into_the_files_space_made_when_missing() {
         let h = FakeHerdr::default();
         open_in_herdr(&h, Path::new("C:/projects/atlas")).unwrap();
-        assert_eq!(h.calls.borrow()[0], "new_space Files | C:/projects/atlas | atlas | powershell -NoLogo", "a plain shell, no Claude");
+        assert_eq!(h.calls.borrow()[0], format!("new_space Files | C:/projects/atlas | atlas | {}", Shell::here().plain().join(" ")), "a plain shell, no Claude");
         assert_eq!(h.called("focus"), 1);
         open_in_herdr(&h, Path::new("C:/projects/beacon")).unwrap();
         let calls = h.calls.borrow().clone();
         let space = h.spaces.borrow()[0].id.clone();
-        assert_eq!(calls[2], format!("new_tab {space} | beacon | C:/projects/beacon | powershell -NoLogo"), "the second one joins the same space");
+        assert_eq!(calls[2], format!("new_tab {space} | beacon | C:/projects/beacon | {}", Shell::here().plain().join(" ")), "the second one joins the same space");
         assert_eq!(h.spaces.borrow().len(), 1);
     }
 

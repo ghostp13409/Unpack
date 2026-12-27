@@ -18,6 +18,43 @@ export interface WhatsNewEntry {
 
 export const WHATS_NEW: WhatsNewEntry[] = [
   {
+    version: "0.11.0",
+    items: [
+      {
+        title: "New tasks start by themselves",
+        text: "A new task now opens its session right away, whether you add it, a front desk adds it, or you say yes to a suggestion. If Herdr is not running, it starts as soon as Herdr is. If it cannot start, the task says why and has a Start button. Older tasks that never started have the same button; none of them starts by itself.",
+      },
+      {
+        title: "Long chats stay fast",
+        text: "A front desk now opens with its newest messages. Show earlier messages, at the top of the chat, brings back more, and nothing is ever deleted.",
+      },
+      {
+        title: "One card for every message to send",
+        text: "When a session writes a message for you, the card shows where it goes, who gets it, the message as it will look, and every file that belongs to it. Open a file or show it in its folder from the card. You can send it, edit it, ask for a change, or send it yourself.",
+      },
+      {
+        title: "Results are easier to read",
+        text: "A result still starts with one short paragraph. Under it, always in the same order, are what was done, what is left for you, and the links and files.",
+      },
+      {
+        title: "Explain this",
+        text: "Under a question is a small Explain this link. It gives the background, what is really being asked, what each choice leads to, and what Unpack would pick, in everyday words.",
+      },
+      {
+        title: "Message watch",
+        text: "Unpack can watch Teams and email and wake a front desk only when something new arrives. It looks more often when things are busy and less when they are quiet. Open Schedules to say yes to the two ready-made ones, or to limit one to certain people or words. Watching is free while nothing is new; reading something new costs about a cent. It runs while Unpack is open.",
+      },
+      {
+        title: "A guide you can watch",
+        text: "Next to What's new is a Guide. It plays short walkthroughs of everyday work in a picture of the app, one step at a time, and Try it takes you to the right place.",
+      },
+      {
+        title: "Unpack on a Mac",
+        text: "Unpack can now be built for a Mac. Give your Claude the link to the project and ask it to install Unpack; the steps are written for it.",
+      },
+    ],
+  },
+  {
     version: "0.10.0",
     items: [
       {

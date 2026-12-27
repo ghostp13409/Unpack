@@ -1,7 +1,8 @@
 //! A task's session in Herdr: start it, reach it, park it, close it.
 //! Sessions are disposable; the record is what lasts.
 
-use super::herdr::{HSpace, HTab, HTerm, Herdr};
+use super::herdr::{HSpace, HTab, HTerm, Herdr, HERDR_DOWN};
+use super::shell::{export, path_first, sh_quote, Shell, PRINT_CLOSED};
 use super::store::{self, SessionRow, Space, TaskRecord, WorkState};
 use super::trees;
 use super::{cfg_get, cfg_set, db_err};
@@ -35,11 +36,6 @@ pub struct Launch<'a> {
     pub subagent_model: Option<&'a str>,
     /// The Claude config folder of the login (`record.config_dir.<name>`); `None` keeps the default one.
     pub config_dir: Option<&'a str>,
-}
-
-/// Fails with a plain message where Unpack has no way yet to start a program in Herdr (everything but Windows).
-pub fn windows_only() -> Result<(), String> {
-    if cfg!(windows) { Ok(()) } else { Err("Starting sessions is only built for Windows so far.".to_string()) }
 }
 
 // A long brief can be cut short by Claude Code, so the prompt says where the whole of it is.
@@ -132,7 +128,7 @@ pub(crate) fn ps_quote(value: &str) -> String {
 }
 
 /// What a task session may run without asking. The front desk commands (answer, tell, close, config set…) are not in it.
-const SESSION_VERBS: [&str; 16] = ["stand", "note", "ask", "report", "guide", "step", "wait", "file", "watch", "achieve", "show", "search", "recall", "brief", "tree", "suggest"];
+const SESSION_VERBS: [&str; 17] = ["stand", "note", "ask", "draft", "report", "guide", "step", "wait", "file", "watch", "achieve", "show", "search", "recall", "brief", "tree", "suggest"];
 
 /// The hooks and the permissions a task session gets, as a Claude Code settings file.
 pub fn settings_json(command: &str) -> String {
@@ -154,7 +150,9 @@ pub static IS_APP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 pub fn cli_home(exe: &Path, is_app: bool) -> (Option<std::path::PathBuf>, String) {
     let folder = exe.parent().unwrap_or(Path::new("."));
     if is_app {
-        let bin = folder.join("bin");
+        // A Mac app has no command beside it: the installed one is in the person's own folder.
+        let bin = if cfg!(windows) { Some(folder.join("bin")) } else { crate::folders::command_dir() };
+        let Some(bin) = bin else { return (None, "unpack".to_string()) };
         let there = bin.join("unpack.exe").is_file() || bin.join("unpack").is_file();
         return (there.then_some(bin), "unpack".to_string());
     }
@@ -199,17 +197,44 @@ pub fn launch_script(rec: &TaskRecord, l: &Launch) -> String {
     script
 }
 
-/// What Herdr runs in the new tab. The script travels encoded, so no shell on the way re-reads its quotes.
-pub fn launch_argv(rec: &TaskRecord, l: &Launch) -> Vec<String> {
-    powershell_argv(&launch_script(rec, l))
+/// `launch_script` for zsh and bash.
+pub fn launch_script_posix(rec: &TaskRecord, l: &Launch) -> String {
+    let mut script = export("UNPACK_TASK", &rec.task.id);
+    script.push_str(&export("UNPACK_RULES", &crate::cli::RULES_VERSION.to_string()));
+    if let Some(model) = l.subagent_model.filter(|m| !m.trim().is_empty()) {
+        script.push_str(&export("CLAUDE_CODE_SUBAGENT_MODEL", model.trim()));
+    }
+    if let Some(dir) = l.config_dir.filter(|d| !d.trim().is_empty()) {
+        script.push_str(&export("CLAUDE_CONFIG_DIR", dir.trim()));
+    }
+    if let Some(bin) = l.bin_dir {
+        script.push_str(&path_first(&bin.display().to_string()));
+    }
+    if let Some(dir) = l.data_dir_override {
+        script.push_str(&export("UNPACK_DATA_DIR", dir));
+    }
+    let which = if l.resume { "--resume" } else { "--session-id" };
+    script.push_str(&format!(
+        "{} --settings {} -n {} {which} {}",
+        l.account_cmd,
+        sh_quote(&l.settings_file.display().to_string()),
+        sh_quote(&session_name(rec)),
+        l.claude_session_id,
+    ));
+    if !l.quiet {
+        script.push_str(&format!(" {}", sh_quote(FIRST_PROMPT)));
+    }
+    script.push_str(&format!("; {PRINT_CLOSED}"));
+    script
 }
 
-/// A PowerShell that runs `script` and stays open. The script travels encoded, so no shell on the way re-reads its quotes.
-pub fn powershell_argv(script: &str) -> Vec<String> {
-    use base64::Engine;
-    let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
-    ["powershell", "-NoLogo", "-NoExit", "-EncodedCommand"].into_iter().map(String::from).chain([encoded]).collect()
+/// What Herdr runs in the new tab, for this shell.
+pub fn launch_argv(shell: &Shell, rec: &TaskRecord, l: &Launch) -> Vec<String> {
+    let script = match shell {
+        Shell::PowerShell => launch_script(rec, l),
+        Shell::Posix(_) => launch_script_posix(rec, l),
+    };
+    shell.run_and_stay(&script)
 }
 
 /// How a session ended that was brought in from Herdr (or from an old session by `unpack import`).
@@ -254,6 +279,106 @@ fn settle(conn: &Connection, session: &SessionRow, reason: &str) -> Result<(), S
     rest(conn, &session.task_id)
 }
 
+/// At most this many tries for a start that fails for another reason than Herdr being down.
+const START_TRIES: u32 = 5;
+const START_RETRY_SECS: i64 = 60;
+
+/// What became of one attempt to start a task that waits for its session.
+#[derive(Debug, PartialEq, Eq)]
+pub enum AutoStart {
+    Started,
+    /// Herdr is not running: not counted, tried again at the next look.
+    NoHerdr(String),
+    /// It failed; tried again in a minute, at most five times in all.
+    Failed(String),
+    /// Nothing to do: it has a session already, or another program is starting one.
+    Skipped,
+}
+
+/// The number of failed tries so far, and when the next one is due.
+fn start_tries(conn: &Connection, task_id: &str) -> (u32, Option<DateTime<Utc>>) {
+    let kept = cfg_get(conn, &store::start_try_key(task_id)).unwrap_or_default();
+    let (count, next) = kept.split_once('|').unwrap_or(("0", ""));
+    (count.parse().unwrap_or(0), parse(next))
+}
+
+fn note_start_error(conn: &Connection, task_id: &str, error: &str) -> Result<(), String> {
+    // Written only when it changes, so a look every two seconds does not keep the database busy.
+    conn.execute("UPDATE tasks SET start_error = ?2 WHERE id = ?1 AND start_error IS NOT ?2", params![task_id, error]).map(|_| ()).map_err(db_err)
+}
+
+/// Starts the session a new task waits for. Never brings an existing tab to the front.
+pub fn start_one(conn: &Connection, herdr: &dyn Herdr, data_dir: &Path, now: DateTime<Utc>, rec: &TaskRecord) -> Result<AutoStart, String> {
+    let id = &rec.task.id;
+    if let Some(live) = store::live_session(conn, id)? {
+        // Without a terminal it is still being claimed, and that start may yet fail: keep the stamp until it is up.
+        if live.terminal.as_deref().is_some_and(|t| !t.is_empty()) {
+            store::clear_start(conn, id)?;
+        }
+        return Ok(AutoStart::Skipped);
+    }
+    let opened = match herdr.list() {
+        Err(e) => {
+            note_start_error(conn, id, &e)?;
+            return Ok(AutoStart::NoHerdr(e));
+        }
+        Ok(_) => open_session(conn, herdr, rec, None, data_dir, now, None, false),
+    };
+    match opened {
+        Ok(Opened::Started { .. }) => Ok(AutoStart::Started),
+        Ok(_) => Ok(AutoStart::Skipped),
+        Err(e) if e.contains(HERDR_DOWN) => {
+            note_start_error(conn, id, &e)?;
+            Ok(AutoStart::NoHerdr(e))
+        }
+        Err(e) => {
+            let count = start_tries(conn, id).0 + 1;
+            if count >= START_TRIES {
+                // No more tries: the error stays for the owner, with Start to try again.
+                conn.execute("UPDATE tasks SET start_wanted = NULL, start_error = ?2 WHERE id = ?1", params![id, e]).map_err(db_err)?;
+                conn.execute("DELETE FROM settings WHERE key = ?1", [store::start_try_key(id)]).map_err(db_err)?;
+            } else {
+                note_start_error(conn, id, &e)?;
+                cfg_set(conn, &store::start_try_key(id), &format!("{count}|{}", stamp(now + Duration::seconds(START_RETRY_SECS))))?;
+            }
+            Ok(AutoStart::Failed(e))
+        }
+    }
+}
+
+/// True when some task waits for its session. Cheap: the app asks every two seconds.
+pub fn start_is_wanted(conn: &Connection) -> bool {
+    conn.query_row("SELECT EXISTS (SELECT 1 FROM tasks WHERE start_wanted IS NOT NULL)", [], |r| r.get(0)).unwrap_or(false)
+}
+
+/// Starts up to `limit` tasks that wait for a session, oldest first. Returns the slugs of those started.
+pub fn start_wanted(conn: &Connection, herdr: &dyn Herdr, data_dir: &Path, now: DateTime<Utc>, limit: usize) -> Result<Vec<String>, String> {
+    let waiting: Vec<String> = conn
+        .prepare(
+            "SELECT id FROM tasks WHERE start_wanted IS NOT NULL AND parent_id IS NULL AND status IN ('todo', 'in_progress')
+             AND on_hold = 0 AND archived_at IS NULL ORDER BY start_wanted, rowid",
+        )
+        .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect())
+        .map_err(db_err)?;
+    let mut started = Vec::new();
+    for id in waiting {
+        if started.len() >= limit {
+            break;
+        }
+        if start_tries(conn, &id).1.is_some_and(|next| now < next) {
+            continue;
+        }
+        let rec = store::resolve_task(conn, &id)?;
+        match start_one(conn, herdr, data_dir, now, &rec)? {
+            AutoStart::Started => started.push(rec.slug),
+            AutoStart::Skipped => {}
+            // One try per look: the next task waits for the next one.
+            AutoStart::NoHerdr(_) | AutoStart::Failed(_) => break,
+        }
+    }
+    Ok(started)
+}
+
 /// Shows the task's session, starting one when there is none.
 pub fn open(conn: &Connection, herdr: &dyn Herdr, rec: &TaskRecord, account: Option<&str>, data_dir: &Path, now: DateTime<Utc>) -> Result<Opened, String> {
     open_from(conn, herdr, rec, account, data_dir, now, None)
@@ -261,12 +386,21 @@ pub fn open(conn: &Connection, herdr: &dyn Herdr, rec: &TaskRecord, account: Opt
 
 /// As `open`; with `earlier`, that conversation is carried on however old it is (the owner asked for it by name).
 pub fn open_from(conn: &Connection, herdr: &dyn Herdr, rec: &TaskRecord, account: Option<&str>, data_dir: &Path, now: DateTime<Utc>, earlier: Option<&SessionRow>) -> Result<Opened, String> {
+    open_session(conn, herdr, rec, account, data_dir, now, earlier, true)
+}
+
+/// `may_focus`: a session that is already there is brought to the front; a start by itself leaves it alone.
+#[allow(clippy::too_many_arguments)]
+fn open_session(conn: &Connection, herdr: &dyn Herdr, rec: &TaskRecord, account: Option<&str>, data_dir: &Path, now: DateTime<Utc>, earlier: Option<&SessionRow>, may_focus: bool) -> Result<Opened, String> {
     let mut spaces = herdr.list()?;
     let id = &rec.task.id;
     if earlier.is_some() && store::live_session(conn, id)?.is_some() {
         return Err("This task has a session running. Park it first, then open the earlier conversation.".to_string());
     }
     if let Some(live) = store::live_session(conn, id)? {
+        if !may_focus {
+            return Ok(Opened::Starting);
+        }
         if live.terminal.as_deref().unwrap_or("").is_empty() && young(now, &live) {
             return Ok(Opened::Starting);
         }
@@ -275,6 +409,7 @@ pub fn open_from(conn: &Connection, herdr: &dyn Herdr, rec: &TaskRecord, account
             && (runs_claude(seen.term) || young(now, &live))
         {
             herdr.focus(&seen.term.terminal)?;
+            store::clear_start(conn, id)?;
             return Ok(Opened::Focused);
         }
         store::end_session(conn, &live.id, "gone")?;
@@ -284,7 +419,6 @@ pub fn open_from(conn: &Connection, herdr: &dyn Herdr, rec: &TaskRecord, account
         }
     }
 
-    windows_only()?;
     // Carry the last conversation on only while it is still warm; otherwise the brief is the better start.
     // A conversation brought in from Herdr is always carried on: the record has nothing of it yet.
     let resumable = store::sessions_for_task(conn, id)?
@@ -328,6 +462,7 @@ pub fn open_from(conn: &Connection, herdr: &dyn Herdr, rec: &TaskRecord, account
     std::fs::write(&settings_file, settings_json(&command)).map_err(|e| format!("Could not write {}: {e}", settings_file.display()))?;
     let data_override = std::env::var("UNPACK_DATA_DIR").ok().filter(|v| !v.is_empty());
     let argv = launch_argv(
+        &Shell::here(),
         rec,
         &Launch {
             account_cmd: &account_cmd,
@@ -364,7 +499,8 @@ pub fn open_from(conn: &Connection, herdr: &dyn Herdr, rec: &TaskRecord, account
     store::set_session(conn, &session_id, "terminal", Some(&started.terminal))?;
     store::set_session(conn, &session_id, "tab", Some(&started.tab))?;
     store::set_space(conn, &space.id, None, None, Some(&started.space))?;
-    if store::open_questions(conn, Some(id))?.is_empty() {
+    store::clear_start(conn, id)?;
+    if store::waiting_for_owner(conn, Some(id))?.is_empty() {
         store::set_work_state(conn, id, WorkState::Running)?;
     }
     if rec.task.status != Status::InProgress {
@@ -407,6 +543,7 @@ pub fn deliver(conn: &Connection, herdr: &dyn Herdr, rec: &TaskRecord, data_dir:
 
 /// Closes the task's tab and keeps the task for later. Refused while the session is working.
 pub fn park(conn: &Connection, herdr: &dyn Herdr, rec: &TaskRecord) -> Result<(), String> {
+    store::clear_start(conn, &rec.task.id)?;
     let Some(live) = store::live_session(conn, &rec.task.id)? else {
         return Err("This task has no open session.".to_string());
     };
@@ -453,6 +590,7 @@ pub fn finish(conn: &Connection, herdr: &dyn Herdr, rec: &TaskRecord, dropped: b
     let status = if dropped { Status::Dropped } else { Status::Done };
     update_task(conn, id, &TaskPatch { status: Some(status), ..Default::default() }).map_err(db_err)?;
     store::set_work_state(conn, id, WorkState::None)?;
+    store::clear_start(conn, id)?;
     conn.execute("UPDATE watches SET state = 'dropped' WHERE task_id = ?1 AND state = 'open'", [id]).map_err(db_err)?;
 
     let mut warnings = Vec::new();

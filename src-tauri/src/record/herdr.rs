@@ -165,10 +165,11 @@ pub struct HerdrApp {
 impl HerdrApp {
     /// The programs as `find_program` finds them: a setting, the PATH, then their usual install folders.
     pub fn found(app_setting: Option<String>, hc_setting: Option<String>) -> HerdrApp {
-        HerdrApp {
-            app: find_program(app_setting, "herdr-app", &usual_folders("herdr-app")),
-            hc: find_program(hc_setting, "hc", &usual_folders("herdr-core")),
-        }
+        let named = hc_setting.as_deref().is_some_and(|s| !s.trim().is_empty());
+        let core = usual_folders("herdr-core");
+        // On a Mac the same program is also installed under its long name.
+        let hc = find_program(hc_setting, "hc", &core).or_else(|| (!cfg!(windows) && !named).then(|| find_program(None, "herdr-core", &core)).flatten());
+        HerdrApp { app: find_program(app_setting, "herdr-app", &usual_folders("herdr-app")), hc }
     }
     fn app(&self) -> Result<std::path::PathBuf, String> {
         self.app.clone().ok_or_else(|| GET_HERDR.to_string())
@@ -190,6 +191,20 @@ pub fn usual_folders(folder: &str) -> Vec<std::path::PathBuf> {
     if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
         dirs.push(std::path::PathBuf::from(&home).join(".herdr").join("bin"));
         dirs.push(std::path::PathBuf::from(home).join(".local").join("bin"));
+    }
+    if !cfg!(windows) {
+        dirs.extend(mac_folders(folder, std::env::var_os("HOME").as_deref().map(std::path::Path::new)));
+    }
+    dirs
+}
+
+/// Where a Mac keeps them: Homebrew's folders, and for the desktop app's programs the app itself. The terminal version
+/// is never looked for inside the app: the disk ignores capitals, so the app's own `Herdr` would pass for `herdr`.
+pub fn mac_folders(folder: &str, home: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
+    let mut dirs = vec![std::path::PathBuf::from("/opt/homebrew/bin"), std::path::PathBuf::from("/usr/local/bin")];
+    if folder != "herdr" {
+        let apps = home.map(|h| h.join("Applications")).into_iter().chain([std::path::PathBuf::from("/Applications")]);
+        dirs.extend(apps.map(|a| a.join("Herdr.app").join("Contents").join("MacOS")));
     }
     dirs
 }
@@ -530,9 +545,19 @@ mod tests {
     }
 
     #[test]
+    fn a_mac_looks_in_homebrew_and_inside_the_app_but_not_there_for_the_terminal_version() {
+        let home = std::path::Path::new("/Users/sam");
+        let core = mac_folders("herdr-core", Some(home));
+        assert!(core.contains(&"/opt/homebrew/bin".into()) && core.contains(&"/usr/local/bin".into()));
+        assert!(core.contains(&home.join("Applications").join("Herdr.app").join("Contents").join("MacOS")));
+        assert!(mac_folders("herdr", Some(home)).iter().all(|d| !d.to_string_lossy().contains("Herdr.app")));
+    }
+
+    #[test]
     fn a_program_that_hangs_is_given_up_on() {
         let started = std::time::Instant::now();
-        let err = run_for(std::path::PathBuf::from("powershell"), &["-NoProfile", "-Command", "Start-Sleep -Seconds 20"], std::time::Duration::from_millis(700)).unwrap_err();
+        let (program, args): (&str, &[&str]) = if cfg!(windows) { ("powershell", &["-NoProfile", "-Command", "Start-Sleep -Seconds 20"]) } else { ("sleep", &["20"]) };
+        let err = run_for(std::path::PathBuf::from(program), args, std::time::Duration::from_millis(700)).unwrap_err();
         assert!(err.contains("did not answer"), "{err}");
         assert!(started.elapsed() < std::time::Duration::from_secs(8));
         assert_eq!(run_for(std::path::PathBuf::from("git"), &["--version"], std::time::Duration::from_secs(20)).map(|v| v.starts_with("git version")), Ok(true));

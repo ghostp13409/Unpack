@@ -48,10 +48,12 @@ pub enum EntryKind {
     Result,
     /// Steps the owner does by hand; goes to the owner like a result.
     Guide,
+    /// A message the owner approves before it leaves in their name; goes to the owner like a question.
+    Draft,
 }
 
 impl EntryKind {
-    pub const ALL: [EntryKind; 9] = [
+    pub const ALL: [EntryKind; 10] = [
         EntryKind::Ask,
         EntryKind::Decision,
         EntryKind::Finding,
@@ -61,6 +63,7 @@ impl EntryKind {
         EntryKind::Answer,
         EntryKind::Result,
         EntryKind::Guide,
+        EntryKind::Draft,
     ];
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -73,6 +76,7 @@ impl EntryKind {
             EntryKind::Answer => "answer",
             EntryKind::Result => "result",
             EntryKind::Guide => "guide",
+            EntryKind::Draft => "draft",
         }
     }
     pub fn parse(s: &str) -> Option<EntryKind> {
@@ -113,6 +117,10 @@ pub struct TaskRecord {
     pub on_hold: bool,
     /// Set when it was archived (by hand, or a day after it finished).
     pub archived_at: Option<String>,
+    /// Set while the task waits for its first session (see `session::start_wanted`).
+    pub start_wanted: Option<String>,
+    /// Why that session has not started.
+    pub start_error: Option<String>,
 }
 
 /// One step of a guide: something the owner does by hand.
@@ -123,6 +131,74 @@ pub struct GuideStep {
     pub link: Option<String>,
     #[serde(default)]
     pub done: bool,
+}
+
+/// A file named by a draft or a result. `exists` is worked out on every read, never trusted from the store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamedFile {
+    pub path: String,
+    pub name: String,
+    #[serde(default)]
+    pub exists: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftInfo {
+    pub via: String,
+    pub to: Vec<String>,
+    #[serde(rename = "where")]
+    pub place: Option<String>,
+    pub subject: Option<String>,
+    pub files: Vec<NamedFile>,
+    /// `owner` attaches them by hand, or the `session` does.
+    pub files_by: String,
+    pub about: Option<String>,
+    /// `review`, `attach` (sent; the owner still adds the files) or `done`.
+    pub stage: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportLink {
+    pub title: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportInfo {
+    /// `done`, `partly`, `blocked` or nothing.
+    pub outcome: Option<String>,
+    pub did: Vec<String>,
+    pub check: Vec<String>,
+    pub links: Vec<ReportLink>,
+    pub files: Vec<NamedFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExplainOption {
+    pub name: String,
+    pub happens: String,
+    #[serde(default)]
+    pub good: String,
+    #[serde(default)]
+    pub bad: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExplainWord {
+    pub word: String,
+    pub meaning: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Explanation {
+    pub about: String,
+    pub question: String,
+    pub why_now: String,
+    #[serde(default)]
+    pub options: Vec<ExplainOption>,
+    pub suggestion: String,
+    #[serde(default)]
+    pub words: Vec<ExplainWord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -145,6 +221,12 @@ pub struct Entry {
     pub recommend: Option<String>,
     /// A guide's steps; empty for everything else.
     pub steps: Vec<GuideStep>,
+    /// A draft's recipients, files and stage.
+    pub draft: Option<DraftInfo>,
+    /// What a result says beyond its paragraph.
+    pub report: Option<ReportInfo>,
+    /// The stored answer to "Explain this".
+    pub explain: Option<Explanation>,
 }
 
 pub struct NewEntry<'a> {
@@ -275,22 +357,22 @@ pub fn set_space(conn: &Connection, id: &str, folder: Option<&str>, account: Opt
 // ---- tasks ----
 
 fn load_records(conn: &Connection, filter: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<TaskRecord>, String> {
-    let sql = format!("SELECT {TASK_COLS}, space_id, work_state, stands, next_step, slug, on_hold, archived_at FROM tasks WHERE {filter} ORDER BY created_at, id");
+    let sql = format!("SELECT {TASK_COLS}, space_id, work_state, stands, next_step, slug, on_hold, archived_at, start_wanted, start_error FROM tasks WHERE {filter} ORDER BY created_at, id");
     let mut stmt = conn.prepare(&sql).map_err(db_err)?;
     let rows = stmt
         .query_map(args, |r| {
             let rec = (row_to_task(r)?, r.get::<_, Option<String>>(13)?, r.get::<_, String>(14)?, r.get::<_, String>(15)?, r.get::<_, String>(16)?, r.get::<_, Option<String>>(17)?);
-            Ok((rec, r.get::<_, i64>(18)? != 0, r.get::<_, Option<String>>(19)?))
+            Ok((rec, r.get::<_, i64>(18)? != 0, r.get::<_, Option<String>>(19)?, (r.get::<_, Option<String>>(20)?, r.get::<_, Option<String>>(21)?)))
         })
         .map_err(db_err)?;
     let mut out = Vec::new();
     for row in rows {
-        let ((task, space_id, work_state, stands, next_step, slug), on_hold, archived_at) = row.map_err(db_err)?;
+        let ((task, space_id, work_state, stands, next_step, slug), on_hold, archived_at, (start_wanted, start_error)) = row.map_err(db_err)?;
         let space = match space_id {
             Some(id) => space_by(conn, "id", &id).map_err(db_err)?,
             None => None,
         };
-        out.push(TaskRecord { task, space, work_state: WorkState::parse(&work_state), stands, next_step, slug: slug.unwrap_or_default(), on_hold, archived_at });
+        out.push(TaskRecord { task, space, work_state: WorkState::parse(&work_state), stands, next_step, slug: slug.unwrap_or_default(), on_hold, archived_at, start_wanted, start_error });
     }
     Ok(out)
 }
@@ -304,12 +386,18 @@ pub fn set_archived(conn: &Connection, task_id: &str, archived: bool) -> Result<
     let n = conn
         .execute("UPDATE tasks SET archived_at = CASE WHEN ?1 THEN COALESCE(archived_at, ?2) ELSE NULL END WHERE id = ?3", params![archived, now_iso(), task_id])
         .map_err(db_err)?;
-    if n == 0 { Err("That task does not exist.".to_string()) } else { Ok(()) }
+    if n == 0 {
+        return Err("That task does not exist.".to_string());
+    }
+    if archived { clear_start(conn, task_id) } else { Ok(()) }
 }
 
 pub fn set_on_hold(conn: &Connection, task_id: &str, on: bool) -> Result<(), String> {
     let n = conn.execute("UPDATE tasks SET on_hold = ?1, updated_at = ?2 WHERE id = ?3", params![on, now_iso(), task_id]).map_err(db_err)?;
-    if n == 0 { Err("That task does not exist.".to_string()) } else { Ok(()) }
+    if n == 0 {
+        return Err("That task does not exist.".to_string());
+    }
+    if on { clear_start(conn, task_id) } else { Ok(()) }
 }
 
 /// The space with this name (case ignored), if there is one.
@@ -339,6 +427,43 @@ pub fn rename_space(conn: &Connection, old: &str, new: &str) -> Result<(), Strin
     tx.execute("UPDATE spaces SET name = ?1 WHERE id = ?2", params![new, space.id]).map_err(db_err)?;
     tx.execute("UPDATE tasks SET category = ?1 WHERE space_id = ?2", params![new, space.id]).map_err(db_err)?;
     tx.commit().map_err(db_err)
+}
+
+// ---- starting a new task by itself ----
+
+/// Where the number of failed starts and the time of the next try are kept.
+pub(crate) fn start_try_key(task_id: &str) -> String {
+    format!("record.start_try.{task_id}")
+}
+
+/// Asks for a session for a new top-level task; a sub-task is left alone. A task made in the app or over MCP
+/// gets its space and short name here, so it shows on Home before anything else has to open the database.
+pub fn want_start(conn: &Connection, task_id: &str) -> Result<(), String> {
+    let n = conn
+        .execute("UPDATE tasks SET start_wanted = ?1, start_error = NULL WHERE id = ?2 AND parent_id IS NULL", params![now_iso(), task_id])
+        .map_err(db_err)?;
+    if n == 0 {
+        return Ok(());
+    }
+    conn.execute("DELETE FROM settings WHERE key = ?1", [start_try_key(task_id)]).map_err(db_err)?;
+    super::schema::backfill(conn).map_err(db_err)?;
+    let loose: bool = conn.query_row("SELECT space_id IS NULL FROM tasks WHERE id = ?1", [task_id], |r| r.get(0)).map_err(db_err)?;
+    if loose {
+        let space = ensure_space(conn, "General")?;
+        conn.execute("UPDATE tasks SET space_id = ?1 WHERE id = ?2", params![space.id, task_id]).map_err(db_err)?;
+    }
+    Ok(())
+}
+
+/// Nothing is waiting to start this task any more.
+pub fn clear_start(conn: &Connection, task_id: &str) -> Result<(), String> {
+    let n = conn
+        .execute("UPDATE tasks SET start_wanted = NULL, start_error = NULL WHERE id = ?1 AND (start_wanted IS NOT NULL OR start_error IS NOT NULL)", [task_id])
+        .map_err(db_err)?;
+    if n > 0 {
+        conn.execute("DELETE FROM settings WHERE key = ?1", [start_try_key(task_id)]).map_err(db_err)?;
+    }
+    Ok(())
 }
 
 // ---- steps: a task's sub-tasks ----
@@ -462,12 +587,52 @@ fn steps_of(data: Option<&str>) -> Vec<GuideStep> {
     data.and_then(|d| serde_json::from_str::<Data>(d).ok()).map(|d| d.steps).unwrap_or_default()
 }
 
+/// The draft, report and explanation kept beside a guide's steps in the entry's data.
+#[derive(Default, Deserialize)]
+struct Extra {
+    #[serde(default)]
+    draft: Option<DraftInfo>,
+    #[serde(default)]
+    report: Option<ReportInfo>,
+    #[serde(default)]
+    explain: Option<Explanation>,
+}
+
+fn extra_of(data: Option<&str>) -> Extra {
+    let mut extra: Extra = data.and_then(|d| serde_json::from_str(d).ok()).unwrap_or_default();
+    let files = extra.draft.iter_mut().flat_map(|d| d.files.iter_mut()).chain(extra.report.iter_mut().flat_map(|r| r.files.iter_mut()));
+    for f in files {
+        f.exists = crate::record_view::file_exists(&f.path);
+    }
+    extra
+}
+
+/// Writes one part of an entry's data and leaves the other parts as they are.
+pub fn set_entry_data(conn: &Connection, entry_id: &str, key: &str, value: &impl Serialize) -> Result<(), String> {
+    let json = serde_json::to_string(value).map_err(|e| format!("Could not store that: {e}"))?;
+    conn.execute("UPDATE entries SET data = json_set(coalesce(data, '{}'), '$.' || ?2, json(?3)) WHERE id = ?1", params![entry_id, key, json])
+        .map(|_| ())
+        .map_err(db_err)
+}
+
+/// The words a draft is found by: the message, who it goes to and its subject.
+pub fn index_draft(conn: &Connection, entry: &Entry) -> Result<(), String> {
+    let Some(d) = &entry.draft else { return Ok(()) };
+    let text = format!("{} {} {} {}", entry.body, d.to.join(" "), d.subject.as_deref().unwrap_or(""), d.about.as_deref().unwrap_or(""));
+    fts_put(conn, "entry", &entry.id, Some(&entry.task_id), &text).map_err(db_err)
+}
+
 fn row_to_entry(r: &Row) -> rusqlite::Result<Entry> {
     let kind: String = r.get(3)?;
+    let data: Option<String> = r.get(14)?;
+    let extra = extra_of(data.as_deref());
     Ok(Entry {
+        draft: extra.draft,
+        report: extra.report,
+        explain: extra.explain,
         context: r.get(12)?,
         recommend: r.get(13)?,
-        steps: steps_of(r.get::<_, Option<String>>(14)?.as_deref()),
+        steps: steps_of(data.as_deref()),
         id: r.get(0)?,
         task_id: r.get(1)?,
         session_id: r.get(2)?,
@@ -495,8 +660,7 @@ pub fn set_entry_context(conn: &Connection, entry_id: &str, context: Option<&str
 }
 
 pub fn set_guide_steps(conn: &Connection, entry_id: &str, steps: &[GuideStep]) -> Result<(), String> {
-    let data = serde_json::json!({ "steps": steps }).to_string();
-    conn.execute("UPDATE entries SET data = ?2 WHERE id = ?1", params![entry_id, data]).map(|_| ()).map_err(db_err)
+    set_entry_data(conn, entry_id, "steps", &steps)
 }
 
 /// Ticks (or unticks) one step of a guide. Returns the guide's title when this tick finished the last step.
@@ -523,19 +687,18 @@ pub fn mark_seen(conn: &Connection, entry_id: &str) -> Result<(), String> {
     .map_err(db_err)
 }
 
-/// The owner dismisses a question, result or guide: it leaves Needs you, and nobody is told about it again.
+/// The owner dismisses a question, draft, result or guide: it leaves Needs you, and nobody is told about it again.
 /// A question stays unanswered; a session that waits on it gets nothing. An unknown id is an error.
 pub fn dismiss_entry(conn: &Connection, entry_id: &str) -> Result<(), String> {
     let tx = begin(conn)?;
     let entry = query_entries(&tx, "WHERE id = ?1", &[&entry_id])?.pop().ok_or("That entry does not exist.")?;
-    if !matches!(entry.kind, EntryKind::Question | EntryKind::Result | EntryKind::Guide) {
-        return Err("Only a question, a result or a guide can be dismissed.".to_string());
+    if !matches!(entry.kind, EntryKind::Question | EntryKind::Draft | EntryKind::Result | EntryKind::Guide) {
+        return Err("Only a question, a draft, a result or a guide can be dismissed.".to_string());
     }
     // Only what still waits: an answered question or a seen result is already gone from Needs you.
     tx.execute("UPDATE entries SET state = 'dismissed' WHERE id = ?1 AND (state IS NULL OR state = 'open')", [entry_id]).map_err(db_err)?;
-    if entry.kind == EntryKind::Question && open_questions(&tx, Some(&entry.task_id))?.is_empty() {
-        let live = live_session(&tx, &entry.task_id)?.is_some();
-        tx.execute("UPDATE tasks SET work_state = ?1 WHERE id = ?2 AND work_state = 'needs_you'", params![if live { "running" } else { "parked" }, entry.task_id]).map_err(db_err)?;
+    if matches!(entry.kind, EntryKind::Question | EntryKind::Draft) {
+        settle_needs_you(&tx, &entry.task_id)?;
     }
     tx.commit().map_err(db_err)
 }
@@ -547,33 +710,31 @@ fn query_entries(conn: &Connection, tail: &str, args: &[&dyn rusqlite::ToSql]) -
 }
 
 pub fn add_entry(conn: &Connection, new: &NewEntry) -> Result<Entry, String> {
+    add_entry_with(conn, new, None)
+}
+
+/// `add_entry` with the entry's data (`{"draft": ...}`, `{"report": ...}`), written in the same step, so nobody reads the entry without it.
+pub fn add_entry_with(conn: &Connection, new: &NewEntry, data: Option<&serde_json::Value>) -> Result<Entry, String> {
     let tx = begin(conn)?;
     let id = new_id();
-    let state = (new.kind == EntryKind::Question).then_some("open");
+    let state = matches!(new.kind, EntryKind::Question | EntryKind::Draft).then_some("open");
     tx.execute(
-        "INSERT INTO entries (id, task_id, session_id, kind, body, why, replaces, source_id, answer_to, state, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-        params![id, new.task_id, new.session_id, new.kind.as_str(), new.body, new.why, new.replaces, new.source_id, new.answer_to, state, now_iso()],
+        "INSERT INTO entries (id, task_id, session_id, kind, body, why, replaces, source_id, answer_to, state, created_at, data)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![id, new.task_id, new.session_id, new.kind.as_str(), new.body, new.why, new.replaces, new.source_id, new.answer_to, state, now_iso(), data.map(|d| d.to_string())],
     )
     .map_err(db_err)?;
     let text = [Some(new.body), new.why, new.replaces].into_iter().flatten().collect::<Vec<_>>().join(" ");
     fts_add(&tx, "entry", &id, Some(new.task_id), &text).map_err(db_err)?;
     match new.kind {
-        EntryKind::Question => set_work_state(&tx, new.task_id, WorkState::NeedsYou)?,
+        EntryKind::Question | EntryKind::Draft => set_work_state(&tx, new.task_id, WorkState::NeedsYou)?,
         EntryKind::Answer => {
             if let Some(question) = new.answer_to {
                 // Answering it means the owner has seen it, so the front desk is not told about it again.
                 tx.execute("UPDATE entries SET state = 'answered', delivered_at = COALESCE(delivered_at, ?2) WHERE id = ?1 AND kind = 'question'", params![question, now_iso()])
                     .map_err(db_err)?;
             }
-            if open_questions(&tx, Some(new.task_id))?.is_empty() {
-                let live = live_session(&tx, new.task_id)?.is_some();
-                tx.execute(
-                    "UPDATE tasks SET work_state = ?1 WHERE id = ?2 AND work_state = 'needs_you'",
-                    params![if live { "running" } else { "parked" }, new.task_id],
-                )
-                .map_err(db_err)?;
-            }
+            settle_needs_you(&tx, new.task_id)?;
         }
         _ => {}
     }
@@ -603,10 +764,36 @@ pub fn open_questions(conn: &Connection, task_id: Option<&str>) -> Result<Vec<En
     )
 }
 
+/// What waits for the owner's decision: open questions, and drafts that are still to be reviewed. Oldest first.
+pub fn waiting_for_owner(conn: &Connection, task_id: Option<&str>) -> Result<Vec<Entry>, String> {
+    query_entries(
+        conn,
+        "WHERE state = 'open' AND (kind = 'question' OR (kind = 'draft' AND coalesce(json_extract(data, '$.draft.stage'), 'review') = 'review'))
+           AND (?1 IS NULL OR task_id = ?1) ORDER BY created_at, rowid",
+        &[&task_id],
+    )
+}
+
+/// Drafts the owner has not finished with, to review or to attach files to. Oldest first.
+pub fn open_drafts(conn: &Connection, task_id: Option<&str>) -> Result<Vec<Entry>, String> {
+    query_entries(conn, "WHERE kind = 'draft' AND state = 'open' AND (?1 IS NULL OR task_id = ?1) ORDER BY created_at, rowid", &[&task_id])
+}
+
+/// Takes a task out of "needs you" once nothing waits for the owner's decision.
+fn settle_needs_you(conn: &Connection, task_id: &str) -> Result<(), String> {
+    if !waiting_for_owner(conn, Some(task_id))?.is_empty() {
+        return Ok(());
+    }
+    let live = live_session(conn, task_id)?.is_some();
+    conn.execute("UPDATE tasks SET work_state = ?1 WHERE id = ?2 AND work_state = 'needs_you'", params![if live { "running" } else { "parked" }, task_id])
+        .map(|_| ())
+        .map_err(db_err)
+}
+
 fn side_kinds(side: Side) -> &'static str {
     match side {
         Side::Task => "('ask','answer')",
-        Side::Desk => "('question','result','guide')",
+        Side::Desk => "('question','result','guide','draft')",
     }
 }
 

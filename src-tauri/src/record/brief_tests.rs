@@ -92,7 +92,10 @@ fn brief_of_an_empty_task_still_has_the_rules() {
 #[test]
 fn rules_are_the_fixed_copy() {
     assert!(SESSION_RULES.starts_with("You are working one task for the owner. The record is the memory, not this conversation."));
-    assert_eq!(SESSION_RULES.lines().count(), 14);
+    assert_eq!(SESSION_RULES.lines().count(), 16);
+    for words in ["unpack draft --via", "Never paste a draft into `ask`", "someone who has forgotten this task", "--outcome done|partly|blocked", "--did", "--check"] {
+        assert!(SESSION_RULES.contains(words), "{words}");
+    }
     for words in [
         "--options",
         "unpack suggest --space",

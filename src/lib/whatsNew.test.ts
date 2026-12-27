@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hasUnseen, WHATS_NEW } from "./whatsNew";
+import { APP_VERSION, hasUnseen, WHATS_NEW } from "./whatsNew";
 
 describe("whatsNew", () => {
   it("shows the dot until this version was opened", () => {
@@ -15,8 +15,8 @@ describe("whatsNew", () => {
       expect(item.text.trim()).not.toBe("");
     }
   });
-  it("lists 0.10.0 first, in plain words", () => {
-    expect(WHATS_NEW[0].version).toBe("0.10.0");
+  it("lists this version first, in plain words", () => {
+    expect(WHATS_NEW[0].version).toBe(APP_VERSION);
     expect(WHATS_NEW[0].items.length).toBeGreaterThanOrEqual(5);
     for (const item of WHATS_NEW[0].items) {
       expect(item.title.trim()).not.toBe("");

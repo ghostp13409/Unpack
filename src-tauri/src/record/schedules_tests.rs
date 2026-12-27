@@ -261,10 +261,10 @@ fn home_lists_the_suggested_ones() {
 fn a_scheduled_turn_carries_its_label_and_does_not_name_the_chat() {
     let conn = open_memory().unwrap();
     let desk = crate::desk::store::create(&conn, None, None).unwrap();
-    let (event, _) = crate::desk::store::begin_turn(&conn, &desk.id, "Check my chat and email.", Some("Look at chat and email")).unwrap();
+    let (event, _) = crate::desk::store::begin_turn(&conn, &desk.id, "Check my chat and email.", Some("Look at chat and email"), false).unwrap();
     assert_eq!(event.body, serde_json::json!({"text": "Check my chat and email.", "scheduled": "Look at chat and email"}));
     assert_eq!(crate::desk::store::get(&conn, &desk.id).unwrap().name, "Front desk 1");
-    let (typed, _) = crate::desk::store::begin_turn(&conn, &desk.id, "What is open?", None).unwrap();
+    let (typed, _) = crate::desk::store::begin_turn(&conn, &desk.id, "What is open?", None, false).unwrap();
     assert_eq!(typed.body, serde_json::json!({"text": "What is open?"}));
 }
 

@@ -189,11 +189,20 @@ pub fn task_detail(conn: &Connection, id: &str) -> CmdResult<TaskDetail> {
 }
 
 #[tauri::command]
-pub fn create_task(state: State<'_, AppState>, new: NewTask) -> CmdResult<Task> {
+pub fn create_task(state: State<'_, AppState>, new: NewTask, start: Option<bool>) -> CmdResult<Task> {
+    create_task_on(&*lock(&state)?, &new, start.unwrap_or(true))
+}
+
+/// A new task from the app. A top-level one asks for its session at once, unless `start` is off.
+fn create_task_on(conn: &Connection, new: &NewTask, start: bool) -> CmdResult<Task> {
     if new.title.trim().is_empty() {
         return Err("A task needs a title.".to_string());
     }
-    tasks::insert_task(&*lock(&state)?, &new).map_err(db_err)
+    let task = tasks::insert_task(conn, new).map_err(db_err)?;
+    if start {
+        crate::record::store::want_start(conn, &task.id)?;
+    }
+    Ok(task)
 }
 
 #[tauri::command]
@@ -441,6 +450,27 @@ pub async fn test_connection(state: State<'_, AppState>) -> CmdResult<String> {
     }
 }
 
+/// Endings a Mac runs or acts on when "opened", on top of `RUNS`. `app` and the workflows are folders there.
+const MAC_RUNS: [&str; 16] = ["command", "tool", "sh", "zsh", "bash", "terminal", "app", "pkg", "mpkg", "scpt", "scptd", "applescript", "workflow", "action", "fileloc", "inetloc"];
+
+/// True when opening this on a Mac could run something: by its ending, or a file without one that may be executed.
+fn mac_would_run(ext: &str, is_dir: bool, executable: bool) -> bool {
+    MAC_RUNS.contains(&ext) || (ext.is_empty() && !is_dir && executable)
+}
+
+fn is_executable(path: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 /// What may be handed to Windows to open: a web or mail link, or a file or folder that exists.
 pub fn external_target(target: &str) -> CmdResult<String> {
     let lower = target.to_ascii_lowercase();
@@ -454,7 +484,7 @@ pub fn external_target(target: &str) -> CmdResult<String> {
     // "Open" on a program or a script would run it. Show the folder it is in instead.
     const RUNS: [&str; 22] = ["exe", "bat", "cmd", "com", "scr", "pif", "msi", "msp", "lnk", "url", "js", "jse", "vbs", "vbe", "wsf", "wsh", "hta", "ps1", "psm1", "reg", "jar", "cpl"];
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    if path.is_file() && RUNS.contains(&ext.as_str()) {
+    if (path.is_file() && RUNS.contains(&ext.as_str())) || (cfg!(target_os = "macos") && mac_would_run(&ext, path.is_dir(), is_executable(path))) {
         return path.parent().map(|dir| dir.to_string_lossy().to_string()).ok_or_else(|| format!("Cannot open {target}"));
     }
     Ok(target.to_string())
@@ -498,6 +528,20 @@ mod tests {
     }
 
     #[test]
+    fn a_task_from_the_app_asks_for_its_session_unless_told_not_to() {
+        let conn = crate::db::open_memory().unwrap();
+        let new = |title: &str, parent: Option<String>| NewTask { title: title.into(), description: String::new(), priority: Default::default(), category: None, due_date: None, parent_id: parent };
+        let wanted = |id: &str| crate::record::store::resolve_task(&conn, id).unwrap().start_wanted.is_some();
+        let a = create_task_on(&conn, &new("Fix the importer", None), true).unwrap();
+        let b = create_task_on(&conn, &new("Not yet", None), false).unwrap();
+        assert!(wanted(&a.id) && !wanted(&b.id));
+        let rec = crate::record::store::resolve_task(&conn, &a.id).unwrap();
+        assert_eq!((rec.slug.as_str(), rec.space.unwrap().name.as_str()), ("fix-the-importer", "General"), "it shows on Home at once");
+        let child = create_task_on(&conn, &new("A step", Some(a.id.clone())), true).unwrap();
+        assert!(!wanted(&child.id));
+    }
+
+    #[test]
     fn provider_parse_accepts_two_values_only() {
         assert_eq!(Provider::parse("claude_code"), Some(Provider::ClaudeCode));
         assert_eq!(Provider::parse("api_key"), Some(Provider::ApiKey));
@@ -511,5 +555,16 @@ mod tests {
         assert_eq!(choose_provider("", false), "api_key");
         assert_eq!(choose_provider("api_key", true), "api_key");
         assert_eq!(choose_provider("claude_code", false), "claude_code");
+    }
+
+    #[test]
+    fn a_mac_would_run_scripts_apps_and_bare_executables() {
+        for ext in ["command", "sh", "app", "pkg", "terminal"] {
+            assert!(super::mac_would_run(ext, ext == "app", false), "{ext}");
+        }
+        assert!(super::mac_would_run("", false, true), "a program without an ending");
+        for (ext, is_dir, executable) in [("", false, false), ("", true, true), ("md", false, true), ("pdf", false, false)] {
+            assert!(!super::mac_would_run(ext, is_dir, executable), "{ext} {is_dir} {executable}");
+        }
     }
 }

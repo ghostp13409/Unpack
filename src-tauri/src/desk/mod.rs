@@ -4,6 +4,7 @@ pub mod commands;
 pub mod events;
 pub mod host;
 pub mod launch;
+pub mod listen;
 pub mod mcp_desk;
 pub mod permission;
 pub mod poll;
@@ -17,7 +18,7 @@ use tauri::{AppHandle, Emitter};
 
 /// Sends an event to the screen.
 pub fn emit_event(app: &AppHandle, ev: &DeskEvent) {
-    let _ = app.emit("desk-event", ev);
+    let _ = app.emit("desk-event", store::for_screen(ev).as_ref());
 }
 
 /// Sends a `status` event (never stored).

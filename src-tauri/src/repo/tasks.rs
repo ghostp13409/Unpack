@@ -75,6 +75,11 @@ pub fn update_task(conn: &Connection, id: &str, patch: &TaskPatch) -> Result<Tas
         push("status", Box::new(v.as_str()));
         let completed: Option<String> = if *v == Status::Done { Some(now_iso()) } else { None };
         push("completed_at", Box::new(completed));
+        // A finished or dropped task must not get a session later, however it was finished.
+        if matches!(v, Status::Done | Status::Dropped) {
+            push("start_wanted", Box::new(None::<String>));
+            push("start_error", Box::new(None::<String>));
+        }
     }
     if let Some(v) = &patch.priority {
         push("priority", Box::new(v.as_str()));

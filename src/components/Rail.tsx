@@ -1,11 +1,13 @@
-import { Clock, History, House, ListTodo, MessagesSquare, Plus, Search, Settings, Sparkles, Star, Target } from "lucide-react";
+import { Clock, History, House, Lightbulb, ListTodo, MessagesSquare, Plus, Search, Settings, Star, Target } from "lucide-react";
+import { useGuide } from "../guide/useGuide";
+import { keyLabel } from "../lib/platform";
 import { APP_VERSION, hasUnseen } from "../lib/whatsNew";
 import { providerReady } from "../store/provider";
 import { anyDeskNeedsYou, useDesks } from "../store/useDesks";
 import { useRecord } from "../store/useRecord";
 import { useStore, type View } from "../store/useStore";
 
-const ITEMS: { view: View; label: string; Icon: typeof Target }[] = [
+const ITEMS: { view: View; label: string; shortcut?: string; Icon: typeof Target }[] = [
   { view: "home", label: "Home", Icon: House },
   { view: "desks", label: "Front desks", Icon: MessagesSquare },
   { view: "focus", label: "Focus", Icon: Target },
@@ -13,7 +15,7 @@ const ITEMS: { view: View; label: string; Icon: typeof Target }[] = [
   { view: "schedules", label: "Schedules", Icon: Clock },
   { view: "activity", label: "Activity", Icon: History },
   { view: "achievements", label: "Achievements", Icon: Star },
-  { view: "search", label: "Search (Ctrl+K)", Icon: Search },
+  { view: "search", label: "Search", shortcut: "K", Icon: Search },
 ];
 
 export function Rail() {
@@ -26,18 +28,20 @@ export function Rail() {
   const back = useRecord((s) => s.back);
   const seenVersion = useRecord((s) => s.seenVersion);
   const openWhatsNew = useRecord((s) => s.openWhatsNew);
+  const setGuideTab = useGuide((s) => s.setTab);
+  const unseen = hasUnseen(seenVersion, APP_VERSION);
   // The task page belongs to wherever it was opened from; a space and All work belong to Home.
   const where = view === "task" ? back : view;
   const lit = where === "space" || where === "overview" ? "home" : where === "import" ? "settings" : where;
 
   return (
     <nav className="rail" aria-label="Main">
-      {ITEMS.map(({ view: v, label, Icon }) => (
+      {ITEMS.map(({ view: v, label, shortcut, Icon }) => (
         <button
           key={v}
           className={`rail-btn ${lit === v ? "active" : ""}`}
-          title={label}
-          aria-label={label.replace(" (Ctrl+K)", "")}
+          title={shortcut ? `${label} (${keyLabel(shortcut)})` : label}
+          aria-label={label}
           onClick={() => setView(v)}
         >
           <Icon size={19} strokeWidth={1.75} />
@@ -50,23 +54,28 @@ export function Rail() {
       <div className="rail-spacer" />
       <button
         className={`rail-btn ${view === "whatsnew" ? "active" : ""}`}
-        title="What's new"
-        aria-label="What's new"
-        onClick={openWhatsNew}
+        title="Guide and what's new"
+        aria-label="Guide and what's new"
+        onClick={() => {
+          // The dot means a new version: show what changed. Someone new to the app sees the guide first.
+          setGuideTab(unseen && seenVersion ? "new" : "guide");
+          if (unseen) openWhatsNew();
+          else setView("whatsnew");
+        }}
       >
-        <Sparkles size={19} strokeWidth={1.75} />
-        {hasUnseen(seenVersion, APP_VERSION) && <span className="rail-badge warn" title={`New in ${APP_VERSION}`} />}
+        <Lightbulb size={19} strokeWidth={1.75} />
+        {unseen && <span className="rail-badge warn" title={`New in ${APP_VERSION}`} />}
       </button>
       <button
         className={`rail-btn ${view === "settings" || view === "import" ? "active" : ""}`}
-        title="Settings (Ctrl+,)"
+        title={`Settings (${keyLabel(",")})`}
         aria-label="Settings"
         onClick={() => setView("settings")}
       >
         <Settings size={19} strokeWidth={1.75} />
         {!ready && <span className="rail-badge" title="The selected provider is not ready" />}
       </button>
-      <button className="rail-capture" title="Capture (Ctrl+N)" aria-label="Capture" onClick={openCapture}>
+      <button className="rail-capture" title={`Capture (${keyLabel("N")})`} aria-label="Capture" onClick={openCapture}>
         <Plus size={20} strokeWidth={2} />
       </button>
     </nav>

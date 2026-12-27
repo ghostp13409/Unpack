@@ -3,21 +3,23 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AccountMenu } from "../components/AccountMenu";
 import { Button } from "../components/Button";
 import { Checkbox } from "../components/Checkbox";
+import { DraftCard } from "../components/DraftCard";
 import { FileChip } from "../components/FileChip";
 import { GuideCard } from "../components/GuideCard";
 import { PathText } from "../components/PathText";
 import { QuestionCard } from "../components/QuestionCard";
+import { ResultCard } from "../components/ResultCard";
 import { StuckCard } from "../components/StuckCard";
 import { useAutoGrow } from "../hooks/useAutoGrow";
 import * as api from "../lib/api";
-import { askAboutText, taskState, whenShort } from "../lib/record";
+import { askAboutText, canStart, taskState, whenShort } from "../lib/record";
 import type { RecordEntry, SessionInfo, TaskPage as Page } from "../lib/types";
 import { useDesks } from "../store/useDesks";
 import { useRecord } from "../store/useRecord";
 import { useStore, type View } from "../store/useStore";
 
 const BACK_LABEL: Partial<Record<View, string>> = { home: "Home", desks: "Front desks", search: "Search", achievements: "Achievements", focus: "Focus", tasks: "Tasks", activity: "Activity", settings: "Settings", space: "Space", overview: "All work" };
-const KIND_LABEL: Record<string, string> = { ask: "Ask", decision: "Decision", finding: "Finding", progress: "Progress", checkpoint: "Checkpoint", question: "Question", answer: "Answer", result: "Result", guide: "Steps" };
+const KIND_LABEL: Record<string, string> = { ask: "Ask", decision: "Decision", finding: "Finding", progress: "Progress", checkpoint: "Checkpoint", question: "Question", answer: "Answer", result: "Result", guide: "Steps", draft: "Draft" };
 
 function duration(from: string, to: string): string {
   const min = Math.max(1, Math.round((Date.parse(to) - Date.parse(from)) / 60_000));
@@ -36,6 +38,7 @@ function StoryLine({ e }: { e: RecordEntry }) {
   if (src?.sender || via) details.push(["Who asked", [src?.sender, via, src?.received_at ? whenShort(src.received_at) : null].filter(Boolean).join(" · ")]);
   if (src?.body) details.push(["Original", <blockquote className="story-quote">{src.body}</blockquote>]);
   if (src?.file_path) details.push(["File", <FileChip path={src.file_path} />]);
+  if (e.draft) details.push(["To", [...e.draft.to, e.draft.where].filter(Boolean).join(" · ")]);
   if (e.kind === "question") {
     if (e.context) details.push(["Context", <PathText text={e.context} />]);
     if (e.recommend) details.push(["Suggested", e.recommend]);
@@ -70,9 +73,7 @@ function StoryLine({ e }: { e: RecordEntry }) {
         <span className="story-when">{whenShort(e.created_at)}</span>
         <ChevronRight size={12} className="chev" />
       </button>
-      <div className="story-body">
-        <PathText text={e.body} />
-      </div>
+      <div className="story-body">{open && e.report ? <ResultCard body={e.body} report={e.report} /> : <PathText text={e.body} />}</div>
       {open && (
         <div className="story-more" onClick={(ev) => ev.stopPropagation()}>
           {details.map(([k, v]) => (
@@ -122,6 +123,9 @@ function Body({ page, detailed }: { page: Page; detailed: boolean }) {
   const { task } = page;
   const watches = page.watches.filter((w) => w.state === "open");
   const stepsDone = page.subtasks.filter((t) => t.status === "done").length;
+  // The newest result with its parts; a plain old one is already in "What was done".
+  const result = page.entries.filter((e) => e.kind === "result").pop();
+  const report = result?.report ? result : null;
 
   return (
     <>
@@ -136,7 +140,16 @@ function Body({ page, detailed }: { page: Page; detailed: boolean }) {
         </div>
       </div>
 
-      {!detailed && page.summary.length > 0 && (
+      {report && (
+        <section className="tp-section tight">
+          <div className="home-label">Result</div>
+          <div className="box">
+            <ResultCard body={report.body} report={report.report} />
+          </div>
+        </section>
+      )}
+
+      {!detailed && !report && page.summary.length > 0 && (
         <section className="tp-section tight">
           <div className="home-label">What was done</div>
           <ul className="tp-done">
@@ -149,10 +162,18 @@ function Body({ page, detailed }: { page: Page; detailed: boolean }) {
         </section>
       )}
 
+      {page.draft?.draft && (
+        <div className="box question">
+          <div className="box-k">Message for you to approve</div>
+          <DraftCard key={page.draft.id} entryId={page.draft.id} draft={page.draft.draft} body={page.draft.body} />
+        </div>
+      )}
+
       {page.question && (
         <div className="box question">
           <div className="box-k">Question for you</div>
           <QuestionCard
+            entryId={page.question.id}
             question={page.question.body}
             context={page.question.context}
             options={page.question.options}
@@ -391,7 +412,10 @@ export function TaskPage() {
     }
   };
 
-  const state = page ? taskState({ status: page.task.status, work_state: page.work_state, open_questions: page.question ? 1 : 0 }) : null;
+  const waitingDraft = page?.draft?.draft ? 1 : 0;
+  const state = page ? taskState({ status: page.task.status, work_state: page.work_state, open_questions: (page.question ? 1 : 0) + waitingDraft, starting: page.starting && !live }) : null;
+  const startable = !!page && !live && canStart({ status: page.task.status, work_state: page.work_state, starting: page.starting, start_error: page.start_error });
+  const starting = !!page && page.starting && !live && !page.start_error;
   const lastUpdate = page ? [page.task.updated_at, ...page.entries.map((e) => e.created_at)].sort().pop()! : "";
 
   return (
@@ -420,9 +444,15 @@ export function TaskPage() {
                 <Button size="sm" onClick={() => void prepare(askAboutText(page.task.title, page.slug))} title="Open a front desk with a message about this task, ready for you to finish">
                   <MessageCircleQuestion size={13} /> Ask about this
                 </Button>
-                <Button size="sm" onClick={act("open")} disabled={busy}>
-                  <Play size={13} /> Open session
-                </Button>
+                {startable ? (
+                  <Button size="sm" variant="primary" onClick={act("open")} disabled={busy}>
+                    <Play size={13} /> Start
+                  </Button>
+                ) : (
+                  <Button size="sm" onClick={act("open")} disabled={busy || starting}>
+                    <Play size={13} /> {starting ? "Starting" : "Open session"}
+                  </Button>
+                )}
                 <Button size="sm" onClick={act("park")} disabled={busy || page.work_state === "parked"}>
                   <Pause size={13} /> Park
                 </Button>
@@ -450,6 +480,11 @@ export function TaskPage() {
               </div>
             </header>
             {notice && <div className="tp-notice">{notice}</div>}
+            {!live && page.start_error && (
+              <div className="start-error" role="alert">
+                Could not start: {page.start_error}
+              </div>
+            )}
             {page.blocked && <StuckCard taskId={page.task.id} />}
             <Body page={page} detailed={detailed} />
             <div className="tell-dock">

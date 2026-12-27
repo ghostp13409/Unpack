@@ -91,6 +91,37 @@ pub fn data_dir() -> PathBuf {
     resolved.dir
 }
 
+/// Where the installed `unpack` command lives: `%LOCALAPPDATA%\Unpack\bin` on Windows, `~/.local/bin` elsewhere.
+pub fn command_dir() -> Option<PathBuf> {
+    let base = std::env::var(if cfg!(windows) { "LOCALAPPDATA" } else { "HOME" }).ok().filter(|v| !v.trim().is_empty())?;
+    Some(command_dir_in(Path::new(&base), cfg!(windows)))
+}
+
+/// `base` is the local app data folder on Windows, the home folder elsewhere.
+pub fn command_dir_in(base: &Path, windows: bool) -> PathBuf {
+    if windows { base.join(APP_FOLDER).join("bin") } else { base.join(".local").join("bin") }
+}
+
+/// The folders where tools such as `claude` and `node` usually are on a Mac.
+pub fn mac_tool_folders(home: Option<&Path>) -> Vec<PathBuf> {
+    let in_home = |parts: &[&str]| home.map(|h| parts.iter().fold(h.to_path_buf(), |d, p| d.join(p)));
+    [in_home(&[".local", "bin"]), in_home(&[".claude", "local"]), Some(PathBuf::from("/opt/homebrew/bin")), Some(PathBuf::from("/usr/local/bin")), in_home(&[".npm-global", "bin"])]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// An app opened from Finder gets a bare PATH; this is that PATH with the usual tool folders added at its end.
+pub fn with_tool_folders(path: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Option<std::ffi::OsString> {
+    let mut dirs: Vec<PathBuf> = path.map(|p| std::env::split_paths(p).collect()).unwrap_or_default();
+    for dir in mac_tool_folders(home) {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    std::env::join_paths(dirs).ok()
+}
+
 /// The person's home folder. Tests get a folder under the temp folder, so they never write into a real profile.
 fn user_home() -> Option<PathBuf> {
     if cfg!(test) {
@@ -278,5 +309,20 @@ mod tests {
         assert_eq!((cfg_get(&used, "record.subagent_model").as_deref(), cfg_get(&used, "record.account_default").as_deref()), (Some("sonnet"), Some("two")), "a login already set stays");
         assert!(cfg_get(&used, "record.trees_beside_repo").is_some() && cfg_get(&fresh, "record.trees_beside_repo").is_none());
         assert_eq!((cfg_get(&used, "record.terminal").as_deref(), cfg_get(&fresh, "record.terminal")), (Some("herdr-app"), None), "an earlier install stays on the desktop app");
+    }
+
+    #[test]
+    fn a_bare_path_gets_the_tool_folders_once_and_the_command_has_its_own() {
+        let home = std::path::Path::new("/Users/sam");
+        let path = std::env::join_paths(["/usr/bin", "/usr/local/bin"]).unwrap();
+        let got = super::with_tool_folders(Some(&path), Some(home)).unwrap();
+        let dirs: Vec<_> = std::env::split_paths(&got).collect();
+        assert_eq!(dirs[..2], [std::path::PathBuf::from("/usr/bin"), "/usr/local/bin".into()], "what was there stays first");
+        assert_eq!(dirs.iter().filter(|d| **d == std::path::Path::new("/usr/local/bin")).count(), 1);
+        for want in [home.join(".local").join("bin"), home.join(".claude").join("local"), "/opt/homebrew/bin".into(), home.join(".npm-global").join("bin")] {
+            assert!(dirs.contains(&want), "{want:?} in {dirs:?}");
+        }
+        assert_eq!(super::command_dir_in(home, false), home.join(".local").join("bin"));
+        assert_eq!(super::command_dir_in(std::path::Path::new("C:/local"), true), std::path::Path::new("C:/local").join("Unpack").join("bin"));
     }
 }

@@ -2,6 +2,7 @@ import { ArrowUp } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { useAutoGrow } from "../hooks/useAutoGrow";
 import { cleanOptions } from "../lib/record";
+import { ExplainPanel } from "./ExplainPanel";
 import { PathText } from "./PathText";
 
 export interface QuestionCardProps {
@@ -10,6 +11,8 @@ export interface QuestionCardProps {
   options: string[];
   recommend: string | null;
   onAnswer: (text: string) => Promise<void> | void;
+  /** The question's entry, so it can be explained. */
+  entryId?: string;
 }
 
 /** The context under the question: muted, cut to three lines, "more" opens the rest. */
@@ -40,7 +43,7 @@ function Context({ text }: { text: string }) {
  * (the one the session would pick is marked "Suggested"), and always a "Something else" box.
  * A thrown error from `onAnswer` keeps what was typed.
  */
-export function QuestionCard({ question, context, options, recommend, onAnswer }: QuestionCardProps) {
+export function QuestionCard({ question, context, options, recommend, onAnswer, entryId }: QuestionCardProps) {
   const buttons = cleanOptions(options);
   const suggested = recommend && buttons.includes(recommend.trim()) ? recommend.trim() : null;
   const [text, setText] = useState("");
@@ -68,6 +71,7 @@ export function QuestionCard({ question, context, options, recommend, onAnswer }
         <PathText text={question} />
       </div>
       {context && context.trim() && <Context text={context} />}
+      {entryId && <ExplainPanel key={entryId} entryId={entryId} />}
       {buttons.length > 0 && (
         <div className="answer-options" role="group" aria-label="Answers">
           {buttons.map((o) => (

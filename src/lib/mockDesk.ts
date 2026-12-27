@@ -5,6 +5,10 @@
 import { CHECK_FOR_UPDATES } from "./record";
 import type {
   Desk,
+  DeskPage,
+  DraftAction,
+  DraftInfo,
+  Explanation,
   DeskBlock,
   DeskEvent,
   DeskTask,
@@ -14,6 +18,7 @@ import type {
   HomeTask,
   Schedule,
   Life,
+  Listener as Watcher,
   NeedsYou,
   OverviewTask,
   PermissionDecision,
@@ -64,6 +69,9 @@ interface Rec {
   sessions: SessionInfo[];
   on_hold: boolean;
   archived: boolean;
+  /** A session is wanted and has not started. */
+  starting?: boolean;
+  start_error?: string | null;
 }
 
 const SPACES = ["Platform", "Observability", "Pricing", "Cloud", "Admin"];
@@ -223,6 +231,69 @@ export function makeRecord(mk: (title: string, over?: Partial<Task>) => Task, ta
       { status: "done", completed_at: ago(60 * 24 * 6), updated_at: ago(60 * 24 * 6) },
     ),
   ];
+
+  // Drafts that wait for a yes: a Teams chat with two files the owner attaches, and an email.
+  const teamsDraft = entry("draft", "Hi Jordan,\n\nThe Harbor test run finished this morning. **All 214 checks passed.**\n\nTwo things before we switch over:\n- the old address stays up until Friday\n- Priya checks the numbers on Monday\n\nDoes Thursday 10:00 work for you?", 4, {
+    draft: {
+      via: "teams",
+      to: ["Jordan", "Priya"],
+      where: "Harbor rollout chat",
+      subject: null,
+      files: [
+        { path: "C:/projects/harbor/out/test-run.xlsx", name: "test-run.xlsx", exists: true },
+        { path: "C:/projects/harbor/docs/switch-plan.pdf", name: "switch-plan.pdf", exists: true },
+      ],
+      files_by: "owner",
+      about: "Test results and the date for the switch",
+      stage: "review",
+    },
+  });
+  const mailDraft = entry("draft", "Hi Sam,\n\nThe first Harbor report is ready. The short version is on page one.\n\nThank you,\nAlex", 18, {
+    draft: { via: "email", to: ["Sam"], where: null, subject: "Harbor report, first version", files: [], files_by: "session", about: "Send the first report", stage: "review" },
+  });
+  records.push(
+    rec("Harbor rollout", "Platform", {
+      work_state: "needs_you",
+      stands: "Tests passed. The note to Jordan is ready for you.",
+      next_step: "Send the note, then agree the date.",
+      session: "idle",
+      entries: [entry("ask", "Get Harbor ready to switch over and tell Jordan.", 60 * 20, { from_session: false }), teamsDraft],
+      sessions: [{ id: "ses-5", account: "one", started_at: ago(50), ended_at: null, end_reason: null, live: true, can_resume: false }],
+    }),
+    rec("Harbor first report", "Platform", {
+      work_state: "needs_you",
+      stands: "The report is written.",
+      session: "idle",
+      entries: [entry("ask", "Write the first Harbor report and send it to Sam.", 60 * 8, { from_session: false }), mailDraft],
+    }),
+    rec("Harbor onboarding guide", "Admin", { stands: null }, { status: "todo" }),
+    rec("Harbor access list", "Admin", { starting: true }, { status: "todo" }),
+    rec("Harbor cost summary", "Admin", { start_error: "Claude was not found. Set its path in Settings." }, { status: "todo" }),
+  );
+
+  // A result with every part.
+  result.report = {
+    outcome: "partly",
+    did: ["Wrote the three alert rules", "Ran a test in staging"],
+    check: ["Look at how often the disk rule fired", "Say when production may change"],
+    links: [{ title: "Test run", url: "https://example.com/beacon/test-run" }],
+    files: [
+      { path: "C:/projects/beacon/alerts/rules.yaml", name: "rules.yaml", exists: true },
+      { path: "C:/projects/beacon/alerts/old-rules.yaml", name: "old-rules.yaml", exists: false },
+    ],
+  };
+  // One question that was already explained.
+  question.explain = {
+    about: "You asked for a program that moves the Atlas export files into the new database. Most rows are in.",
+    question: "14 old rows have no date. Should they go in anyway, or be left out?",
+    why_now: "The totals Alex Morgan sees today change with the answer.",
+    options: [
+      { name: "Keep them", happens: "All rows go in, with the date left empty.", good: "Totals match the old system.", bad: "Reports by month will not show them." },
+      { name: "Skip them", happens: "The 14 rows stay out and are listed in a file.", good: "Every row has a date.", bad: "Totals will be a little lower." },
+    ],
+    suggestion: "Keep them. It is easier to hide rows later than to find them again.",
+    words: [{ word: "Export", meaning: "A file of data saved out of the old system." }],
+  };
   const DAY = 60 * 24;
   for (const r of records) r.task.updated_at = r.task.status === "done" ? r.task.updated_at : ago(Math.floor(Math.random() * 200) + 5);
   const byTitle = (t: string) => records.find((r) => r.task.title === t)!;
@@ -244,6 +315,9 @@ export function makeRecord(mk: (title: string, over?: Partial<Task>) => Task, ta
     recommend: e?.recommend ?? null,
     steps: e?.steps ?? [],
     created_at: e?.created_at ?? ago(8),
+    draft: e?.draft ?? null,
+    report: e?.report ?? null,
+    explained: !!e?.explain,
     ...over,
   });
   const needsYou: NeedsYou[] = [
@@ -252,6 +326,8 @@ export function makeRecord(mk: (title: string, over?: Partial<Task>) => Task, ta
     waiting("result", alerts, result),
     waiting("guide", backups, guide),
     waiting("session", calculator, null, { body: "The session is waiting for you in its terminal.", created_at: ago(9) }),
+    waiting("draft", records.find((r) => r.task.title === "Harbor rollout")!, teamsDraft),
+    waiting("draft", records.find((r) => r.task.title === "Harbor first report")!, mailDraft),
   ];
 
   const find = (ref: string) => records.find((r) => r.task.id === ref || r.slug === ref);
@@ -289,6 +365,8 @@ export function makeRecord(mk: (title: string, over?: Partial<Task>) => Task, ta
     lastChecked: ago(95) as string | null,
     /** Filled by mockSchedules. */
     schedules: [] as Schedule[],
+    /** Filled by mockListeners. */
+    listeners: [] as Watcher[],
     suggestions: [
       {
         id: nid("sug"),
@@ -388,6 +466,8 @@ export function makeRecord(mk: (title: string, over?: Partial<Task>) => Task, ta
     blocked: r.session === "blocked",
     last_result: r.entries.filter((e) => e.kind === "result").pop()?.body.slice(0, 120) ?? null,
     ...stepsOf(r),
+    starting: r.starting ?? false,
+    start_error: r.start_error ?? null,
   });
   /** The latest result, else the latest progress lines, newest first (at most three). */
   const summaryOf = (r: Rec): string[] => {
@@ -469,6 +549,7 @@ export function makeRecord(mk: (title: string, over?: Partial<Task>) => Task, ta
         counts: records.reduce<Record<Life, number>>((c, r) => ((c[lifeOf(r)] += 1), c), { active: 0, waiting: 0, on_hold: 0, done: 0, abandoned: 0, dropped: 0 }),
         archived: records.filter((r) => r.archived).length,
         schedule_suggestions: extra.schedules.filter((s) => s.state === "suggested"),
+        listener_suggestions: extra.listeners.filter((l) => l.state === "suggested"),
       };
     },
     async recordTask(ref: string): Promise<TaskPage> {
@@ -493,6 +574,9 @@ export function makeRecord(mk: (title: string, over?: Partial<Task>) => Task, ta
         archived: r.archived,
         blocked: r.session === "blocked",
         summary: summaryOf(r),
+        draft: r.entries.find((e) => e.kind === "draft" && e.draft?.stage !== "done") ?? null,
+        starting: r.starting ?? false,
+        start_error: r.start_error ?? null,
       };
     },
     async recordAnswer(questionId: string, text: string) {
@@ -507,6 +591,40 @@ export function makeRecord(mk: (title: string, over?: Partial<Task>) => Task, ta
       r.session = "working";
       drop(questionId);
       changed();
+    },
+    async draftDecide(entryId: string, action: DraftAction, text?: string) {
+      await wait();
+      const r = records.find((x) => x.entries.some((e) => e.id === entryId));
+      const e = r?.entries.find((x) => x.id === entryId);
+      if (!r || !e?.draft || e.draft.stage === "done") throw "That draft is no longer open.";
+      const info: DraftInfo = e.draft;
+      const attachNext = action === "send" && info.files_by === "owner" && info.files.length > 0;
+      if (action === "send" && text) e.body = text;
+      e.draft = { ...info, stage: attachNext ? "attach" : "done" };
+      const item = needsYou.find((x) => x.entry_id === entryId);
+      if (item) Object.assign(item, { draft: e.draft, body: e.body });
+      if (!attachNext) {
+        e.answered = true;
+        r.work_state = "running";
+        r.session = "working";
+        drop(entryId);
+      }
+      changed();
+    },
+    async questionExplain(entryId: string, again: boolean): Promise<Explanation> {
+      const e = records.flatMap((x) => x.entries).find((x) => x.id === entryId);
+      if (!e) throw "That question is no longer there.";
+      if (e.explain && !again) return e.explain;
+      await wait(1200);
+      e.explain = {
+        about: `This task is about: ${e.body.split("\n")[0]}`,
+        question: "Is it fine to go on as written?",
+        why_now: "The work waits until you answer.",
+        options: (e.options.length ? e.options : ["Yes", "No"]).map((name) => ({ name, happens: "The task goes on from there.", good: "", bad: "" })),
+        suggestion: e.recommend ?? "The material does not tell.",
+        words: [],
+      };
+      return e.explain;
     },
     async recordSeen(entryId: string) {
       drop(entryId);
@@ -554,6 +672,8 @@ export function makeRecord(mk: (title: string, over?: Partial<Task>) => Task, ta
         stands: r.stands,
         last_worked_at: lastWorked(r),
         created_at: r.task.created_at,
+        starting: r.starting ?? false,
+        start_error: r.start_error ?? null,
       }));
     },
     async recordArchive(taskId: string, archived: boolean) {
@@ -647,7 +767,10 @@ export function makeRecord(mk: (title: string, over?: Partial<Task>) => Task, ta
         changed();
         return `Reopened the earlier conversation for ${r.slug}.`;
       }
+      r.starting = false;
+      r.start_error = null;
       if (action === "open") {
+        if (r.task.status === "todo") r.task.status = "in_progress";
         r.work_state = "running";
         r.session = "starting";
       } else if (action === "park") {
@@ -747,11 +870,39 @@ function seedDesks(record: MockRecord) {
     content: [{ type: "text", text: "**Passed on**\n- Jordan's note on the alert names, to Beacon alerts.\n\n**Needs your yes**\n- Alex Morgan asks for a pricing call on Friday.\n\n**Looks like a new task**\n- \"Send Jordan the dashboard sketch\" (email). Say yes and I'll add it to Platform.\n\n**Still quiet**\n- Review of pull request 42\n- Jordan's reply about the date format" }],
   }, h(184));
   push(b.id, "result", { is_error: false, duration_ms: 41_000 }, h(184));
+  push(b.id, "user", { text: "New on Teams:\n- Jordan, Harbor rollout chat, 10:12: Can we move the switch to Friday?", scheduled: "Teams from Jordan and Priya", listener: true }, h(182));
+  push(b.id, "assistant", { content: [{ type: "text", text: "Passed to **Harbor rollout**." }] }, h(182));
+  push(b.id, "result", { is_error: false, duration_ms: 6000 }, h(182));
 
   const c = makeDesk("desk-3", "Pricing questions", "two", 60 * 26);
   push(c.id, "user", { text: "Where is the pricing proposal?" }, h(60 * 26));
   push(c.id, "assistant", { content: [{ type: "text", text: "It is in **Pricing › Pricing proposal for Example Org**. The draft is half written; it waits on Alex Morgan's volume numbers." }] }, h(60 * 26));
   push(c.id, "result", { is_error: false, duration_ms: 5200 }, h(60 * 26));
+
+  seedLongDesk();
+
+  // The Harbor draft, in the newest desk's chat.
+  const harbor = record.find("harbor-rollout")!;
+  const d = harbor.entries.find((e) => e.kind === "draft")!;
+  push(a.id, "update", { task_id: harbor.task.id, slug: harbor.slug, space: "Platform", title: harbor.task.title, entry_id: d.id, entry_kind: "draft", body: d.body, draft: d.draft }, h(8.2));
+  a.state = "needs_you";
+  a.preview = "Wants to use WebFetch";
+}
+
+/** About 3,000 events: a schedule that ran all week, with the owner's own turns in between. */
+function seedLongDesk() {
+  const desk = makeDesk("desk-4", "Watching Harbor", "one", 45);
+  const total = 750;
+  for (let i = 0; i < total; i++) {
+    const at = { emit: false, at: ago(45 + (total - i) * 5) };
+    const own = i % 60 === 30;
+    const use = `long-${i}`;
+    push(desk.id, "user", own ? { text: `What changed for Harbor since run ${i}?` } : { text: "Look for anything new about Harbor.", scheduled: "5 minute check" }, at);
+    push(desk.id, "assistant", { content: [{ type: "tool_use", id: use, name: "Bash", input: { command: "unpack watch list" } }] }, at);
+    push(desk.id, "tool_result", { tool_use_id: use, text: i === total - 2 ? "Harbor log line: all checks passed.\n".repeat(120) : "Nothing new.", is_error: false }, at);
+    push(desk.id, "assistant", { content: [{ type: "text", text: own ? "Only the test run: **214 checks passed**." : `Run ${i + 1}: nothing new.` }] }, at);
+  }
+  desk.state = "idle";
 }
 
 const FINAL = `Done. Here is where it stands:
@@ -817,9 +968,20 @@ export function makeDeskApi(record: MockRecord) {
       const i = desks.findIndex((x) => x.id === id);
       if (i >= 0) desks.splice(i, 1);
     },
-    async deskHistory(id: string): Promise<DeskEvent[]> {
+    async deskHistory(id: string, before?: number, limit = 150): Promise<DeskPage> {
       await wait(150);
-      return (events.get(id) ?? []).slice();
+      const all = (events.get(id) ?? []).filter((e) => before === undefined || e.seq < before);
+      let from = Math.max(0, all.length - limit);
+      // Never start in the middle of an answer.
+      while (from > 0 && all.length - from < 400 && all[from].kind !== "user" && all[from].kind !== "update") from--;
+      const page = all.slice(from).map((e): DeskEvent => (e.kind === "tool_result" && e.body.text.length > 2000 ? { ...e, body: { ...e.body, text: e.body.text.slice(0, 2000), cut: true } } : e));
+      return { events: page, more: from > 0 };
+    },
+    async deskEventFull(at: number): Promise<DeskEvent> {
+      await wait(80);
+      const e = [...events.values()].flat().find((x) => x.seq === at);
+      if (!e) throw "That event is gone.";
+      return e;
     },
     /** `scheduled` is the title of the schedule that sends it; the turn is then marked in the chat. */
     async deskSend(id: string, text: string, scheduled?: string) {

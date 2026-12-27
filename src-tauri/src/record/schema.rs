@@ -17,7 +17,7 @@ const TASK_COLUMNS: [(&str, &str); 6] = [
 ];
 
 /// Columns added later, in other tables or after the first ones.
-const MORE_COLUMNS: [(&str, &str, &str); 16] = [
+const MORE_COLUMNS: [(&str, &str, &str); 18] = [
     // A session brought in from Herdr: Unpack did not start it, so it has no UNPACK_TASK and no hooks.
     ("sessions", "brought_in", "INTEGER NOT NULL DEFAULT 0"),
     ("desks", "seen_seq", "INTEGER NOT NULL DEFAULT 0"),
@@ -39,6 +39,10 @@ const MORE_COLUMNS: [(&str, &str, &str); 16] = [
     ("achievements", "links", "TEXT NOT NULL DEFAULT '[]'"),
     ("achievements", "started_on", "TEXT"),
     ("achievements", "helped", "TEXT NOT NULL DEFAULT ''"),
+    // A new task that waits for its session: when it was asked for, and why it has not started. Older tasks stay NULL,
+    // so none of them starts by itself after an update.
+    ("tasks", "start_wanted", "TEXT"),
+    ("tasks", "start_error", "TEXT"),
 ];
 
 pub fn migrate_v2(conn: &Connection) -> rusqlite::Result<()> {
@@ -208,6 +212,44 @@ fn migrate_v2_steps(conn: &Connection) -> rusqlite::Result<()> {
             next_run_at TEXT,
             created_at TEXT NOT NULL
         );
+        -- Message watch: what to look at, what was already seen, and what waits for a busy desk.
+        CREATE TABLE IF NOT EXISTS listeners (
+            id TEXT PRIMARY KEY,
+            desk_id TEXT,
+            title TEXT NOT NULL,
+            source TEXT NOT NULL,
+            people TEXT NOT NULL DEFAULT '[]',
+            words TEXT NOT NULL DEFAULT '[]',
+            note TEXT NOT NULL DEFAULT '',
+            config TEXT NOT NULL DEFAULT '{}',
+            base_minutes INTEGER NOT NULL DEFAULT 5,
+            state TEXT NOT NULL DEFAULT 'off',
+            last_check_at TEXT,
+            last_news_at TEXT,
+            next_check_at TEXT,
+            last_status TEXT,
+            quiet_streak INTEGER NOT NULL DEFAULT 0,
+            error_streak INTEGER NOT NULL DEFAULT 0,
+            cursor TEXT,
+            on_since TEXT,
+            checks INTEGER NOT NULL DEFAULT 0,
+            model_checks INTEGER NOT NULL DEFAULT 0,
+            wakes INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS listener_seen (
+            listener_id TEXT NOT NULL,
+            key TEXT NOT NULL,
+            seen_at TEXT NOT NULL,
+            PRIMARY KEY (listener_id, key)
+        );
+        CREATE TABLE IF NOT EXISTS listener_pending (
+            listener_id TEXT NOT NULL,
+            key TEXT NOT NULL,
+            item TEXT NOT NULL,
+            added_at TEXT NOT NULL,
+            PRIMARY KEY (listener_id, key)
+        );
         CREATE VIRTUAL TABLE IF NOT EXISTS record_fts USING fts5(kind UNINDEXED, ref_id UNINDEXED, task_id UNINDEXED, text);
         ",
     )?;
@@ -223,7 +265,10 @@ fn migrate_v2_steps(conn: &Connection) -> rusqlite::Result<()> {
             }
         }
     }
-    conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_tasks_slug ON tasks(slug);")?;
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_tasks_slug ON tasks(slug);
+         CREATE INDEX IF NOT EXISTS idx_tasks_start ON tasks(start_wanted) WHERE start_wanted IS NOT NULL;",
+    )?;
     achievements_v2(conn)?;
     backfill(conn)
 }
@@ -251,7 +296,7 @@ fn achievements_v2(conn: &Connection) -> rusqlite::Result<()> {
 const ACHIEVEMENTS_EVERY_MINUTES: i64 = 14400;
 
 /// Gives older tasks a space (from their category) and a slug. Only fills blanks.
-fn backfill(conn: &Connection) -> rusqlite::Result<()> {
+pub(crate) fn backfill(conn: &Connection) -> rusqlite::Result<()> {
     let categories: Vec<String> = conn
         .prepare("SELECT DISTINCT category FROM tasks WHERE category IS NOT NULL AND trim(category) != '' AND space_id IS NULL")?
         .query_map([], |r| r.get(0))?
@@ -408,6 +453,17 @@ mod tests {
         conn.execute("INSERT INTO schedules (id, title, prompt, kind, every_minutes, state, created_at) VALUES ('s1', 'look for ACHIEVEMENTS', 'Look.', 'every', 60, 'on', '2026-01-01T00:00:00Z')", []).unwrap();
         migrate(&conn).unwrap();
         assert_eq!(count(&conn, "SELECT count(*) FROM schedules"), 1);
+    }
+
+    #[test]
+    fn tasks_from_before_the_update_never_ask_to_be_started() {
+        let conn = open_memory().unwrap();
+        task(&conn, "Move pricing page", Some("Atlas"));
+        conn.execute_batch("DROP INDEX idx_tasks_start; ALTER TABLE tasks DROP COLUMN start_wanted; ALTER TABLE tasks DROP COLUMN start_error;").unwrap();
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap();
+        assert_eq!(count(&conn, "SELECT count(*) FROM pragma_table_info('tasks') WHERE name IN ('start_wanted', 'start_error')"), 2);
+        assert_eq!(count(&conn, "SELECT count(*) FROM tasks WHERE start_wanted IS NOT NULL"), 0);
     }
 
     #[test]

@@ -6,6 +6,7 @@
 
 use super::herdr::{find_program, run, run_for, screen_tail, usual_folders, DownMemory, HSpace, HTab, HTerm, Herdr, HerdrApp, Started, GET_HERDR, OPEN_HERDR};
 use super::cfg_get;
+use super::shell::sh_quote;
 use rusqlite::Connection;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -96,9 +97,36 @@ pub fn parse_created(text: &str) -> Result<(String, String, String), String> {
     Ok((space, tab, pane))
 }
 
-/// One command line for `pane run` from a program and its arguments.
-pub fn command_line(argv: &[String]) -> String {
-    argv.iter().map(|a| if a.is_empty() || a.contains([' ', '\t']) { format!("\"{a}\"") } else { a.clone() }).collect::<Vec<_>>().join(" ")
+/// One command line for `pane run` from a program and its arguments; `posix` when a zsh or bash reads it.
+pub fn command_line(argv: &[String], posix: bool) -> String {
+    let word = |a: &String| {
+        let plain = !a.is_empty() && a.chars().all(|c| c.is_ascii_alphanumeric() || "_-./=:,+".contains(c));
+        if posix {
+            if plain { a.clone() } else { sh_quote(a) }
+        } else if a.is_empty() || a.contains([' ', '\t']) {
+            format!("\"{a}\"")
+        } else {
+            a.clone()
+        }
+    };
+    argv.iter().map(word).collect::<Vec<_>>().join(" ")
+}
+
+/// A Mac's terminal drops what is typed past 1024 bytes before the shell is ready to read it, and a new pane may not be.
+const TYPED_MAX: usize = 900;
+
+/// `line` as it is when it is short enough to type, else a command that runs it from a file in `dir`, which removes itself.
+pub fn typeable(line: String, dir: &std::path::Path) -> Result<String, String> {
+    if line.len() <= TYPED_MAX {
+        return Ok(line);
+    }
+    let file = dir.join(format!("unpack-start-{}.sh", crate::models::new_id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(&file).and_then(|mut f| std::io::Write::write_all(&mut f, format!("rm -f -- \"$0\"\n{line}\n").as_bytes())).map_err(|e| format!("Could not write {}: {e}", file.display()))?;
+    Ok(format!("sh {}", sh_quote(&file.display().to_string())))
 }
 
 impl HerdrTui {
@@ -117,7 +145,12 @@ impl HerdrTui {
     }
     fn start_in(&self, space: String, tab: String, pane: String, name: &str, argv: &[String]) -> Result<Started, String> {
         let _ = self.call(&["tab", "rename", &tab, name]);
-        self.call(&["pane", "run", &pane, &command_line(argv)])?;
+        let posix = !cfg!(windows);
+        let mut line = command_line(argv, posix);
+        if posix {
+            line = typeable(line, &std::env::temp_dir())?;
+        }
+        self.call(&["pane", "run", &pane, &line])?;
         Ok(Started { space, tab, terminal: pane })
     }
 }
@@ -366,8 +399,23 @@ mod tests {
         assert_eq!(parse_created(tab).unwrap(), ("w1".to_string(), "w1:t3".to_string(), "w1:p5".to_string()));
         assert!(parse_created(r#"{"result":{"tab":{"tab_id":"t"}}}"#).is_err());
         let argv: Vec<String> = ["powershell", "-NoLogo", "-EncodedCommand", "QQBC"].map(String::from).to_vec();
-        assert_eq!(command_line(&argv), "powershell -NoLogo -EncodedCommand QQBC");
-        assert_eq!(command_line(&["C:/Program Files/x.exe".to_string()]), "\"C:/Program Files/x.exe\"");
+        assert_eq!(command_line(&argv, false), "powershell -NoLogo -EncodedCommand QQBC");
+        assert_eq!(command_line(&["C:/Program Files/x.exe".to_string()], false), "\"C:/Program Files/x.exe\"");
+        let argv = ["/bin/zsh", "-l", "-c", "eval \"$(printf %s QQ== | base64 --decode)\"", "it's"].map(String::from);
+        assert_eq!(command_line(&argv, true), "/bin/zsh -l -c 'eval \"$(printf %s QQ== | base64 --decode)\"' 'it'\\''s'");
+    }
+
+    #[test]
+    fn a_line_too_long_to_type_is_run_from_a_file() {
+        let dir = std::env::temp_dir().join(format!("unpack-typed-{}", crate::models::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(typeable("echo hi".to_string(), &dir).unwrap(), "echo hi");
+        let long = format!("echo {}", "x".repeat(TYPED_MAX));
+        let typed = typeable(long.clone(), &dir).unwrap();
+        assert!(typed.starts_with("sh '") && typed.len() < TYPED_MAX, "{typed}");
+        let file = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("rm -f -- \"$0\"\n{long}\n"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

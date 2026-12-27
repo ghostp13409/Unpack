@@ -6,6 +6,7 @@
 import { addDays, todayISO } from "./dates";
 import { makeDeskApi, makeRecord } from "./mockDesk";
 import { makeFiles } from "./mockFiles";
+import { makeListeners } from "./mockListeners";
 import { makeExtras } from "./mockExtras";
 import { makeProfileApi } from "./mockProfile";
 import { makeSchedules } from "./mockSchedules";
@@ -144,6 +145,8 @@ export const mockApi = {
   recordTask: record.recordTask,
   recordAnswer: record.recordAnswer,
   recordSeen: record.recordSeen,
+  draftDecide: record.draftDecide,
+  questionExplain: record.questionExplain,
   needsDismiss: record.needsDismiss,
   taskSwitchAccount: record.taskSwitchAccount,
   sessionsSwitchAll: record.sessionsSwitchAll,
@@ -161,6 +164,7 @@ export const mockApi = {
   ...makeFiles(),
   ...deskApi,
   ...makeSchedules(record, deskApi),
+  ...makeListeners(record),
   async listTasks(includeDone: boolean): Promise<Task[]> {
     await wait();
     return tasks.filter((t) => t.status !== "dropped" && (includeDone || t.status === "todo" || t.status === "in_progress"));
@@ -182,7 +186,7 @@ export const mockApi = {
     );
     return { task, notes: notes.filter((n) => n.task_id === tid), children: tasks.filter((t) => t.parent_id === tid && t.status !== "dropped"), sources };
   },
-  async createTask(n: NewTask): Promise<Task> {
+  async createTask(n: NewTask, _start?: boolean): Promise<Task> {
     await wait();
     const t = mk(n.title, { description: n.description ?? "", priority: n.priority ?? "medium", category: n.category ?? null, due_date: n.due_date ?? null, parent_id: n.parent_id ?? null });
     tasks.push(t);

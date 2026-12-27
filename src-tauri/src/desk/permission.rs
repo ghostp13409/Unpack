@@ -213,7 +213,13 @@ pub fn only_unpack(input: &Value) -> bool {
     }
     parts.push(words);
     parts.retain(|p| !p.is_empty());
-    !parts.is_empty() && parts.iter().all(|p| matches!(p[0].as_str(), "unpack" | "unpack.exe") && p.get(1).map(String::as_str) != Some("config"))
+    !parts.is_empty() && parts.iter().all(|p| matches!(p[0].as_str(), "unpack" | "unpack.exe") && p.get(1).is_none_or(|v| plain_verb(v)))
+}
+
+/// A plain lowercase word other than `config`. Bash drops a backslash, so `c\onfig` would run as `config`;
+/// an option in front could hide the verb too.
+fn plain_verb(verb: &str) -> bool {
+    verb == "--help" || (verb != "config" && !verb.is_empty() && verb.chars().all(|c| c.is_ascii_lowercase()))
 }
 
 /// Tools the owner may allow for good: ones that only read. A shell or a writer allowed for good could do anything later.
@@ -328,6 +334,8 @@ mod tests {
             "unpacker status",
             "unpack config set record.desk_allow [\"Bash\"]",
             "unpack status; unpack config unset record.default_folder",
+            "unpack c\\onfig set record.desk_allow x",
+            "unpack --json config set record.desk_allow x",
             "",
         ] {
             assert!(!run(bad), "{bad:?} must be asked about");

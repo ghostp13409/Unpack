@@ -8,7 +8,7 @@ use crate::record::herdr::{HSpace, Herdr};
 use crate::record::offers::{self, Suggestion};
 use crate::record::search::RichHit;
 use crate::record::session;
-use crate::record::store::{self, Entry, EntryKind, FileRow, GuideStep, SessionRow, TaskRecord, WatchRow, WorkState};
+use crate::record::store::{self, DraftInfo, Entry, EntryKind, Explanation, FileRow, GuideStep, ReportInfo, SessionRow, TaskRecord, WatchRow, WorkState};
 use crate::repo::tasks;
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::Connection;
@@ -39,11 +39,13 @@ pub struct Home {
     pub archived: u32,
     /// Schedules a front desk offered that wait for a yes.
     pub schedule_suggestions: Vec<crate::record::schedules::Schedule>,
+    /// Message watches offered that wait for a yes.
+    pub listener_suggestions: Vec<crate::record::listeners::Listener>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct NeedsYou {
-    /// `question`, `result`, `guide`, or `session` (the task's session waits in its terminal).
+    /// `question`, `draft`, `result`, `guide`, or `session` (the task's session waits in its terminal).
     pub kind: String,
     /// `session:<task id>` for a session.
     pub entry_id: String,
@@ -57,6 +59,10 @@ pub struct NeedsYou {
     pub context: Option<String>,
     pub recommend: Option<String>,
     pub steps: Vec<GuideStep>,
+    pub draft: Option<DraftInfo>,
+    pub report: Option<ReportInfo>,
+    /// "Explain this" has a stored answer.
+    pub explained: bool,
 }
 
 /// What the owner reads on a card when a session waits for a key press in its terminal.
@@ -153,7 +159,9 @@ impl Facts {
         let live_rows = store::live_sessions(conn)?;
         let session = session_states(&live_rows, herdr_spaces, now);
         let live: HashMap<String, SessionRow> = live_rows.into_iter().map(|s| (s.task_id.clone(), s)).collect();
-        let questions = store::open_questions(conn, None)?;
+        // A draft waits for the owner like a question does.
+        let mut questions = store::open_questions(conn, None)?;
+        questions.extend(store::open_drafts(conn, None)?);
         let mut asked: HashMap<String, usize> = HashMap::new();
         for q in &questions {
             *asked.entry(q.task_id.clone()).or_default() += 1;
@@ -238,6 +246,9 @@ pub struct HomeTask {
     pub last_result: Option<String>,
     pub steps_done: u32,
     pub steps_total: u32,
+    /// Its first session has been asked for and is not up yet.
+    pub starting: bool,
+    pub start_error: Option<String>,
 }
 
 /// Done tasks stay on Home this long.
@@ -324,6 +335,9 @@ pub fn record_home_with(conn: &Connection, herdr_spaces: Result<Vec<HSpace>, Str
                 context: None,
                 recommend: None,
                 steps: Vec::new(),
+                draft: None,
+                report: None,
+                explained: false,
             });
         }
         let shown = matches!(rec.task.status, Status::Todo | Status::InProgress) || (rec.task.status == Status::Done && recently_done(&rec.task, now));
@@ -348,6 +362,8 @@ pub fn record_home_with(conn: &Connection, herdr_spaces: Result<Vec<HSpace>, Str
             last_result: facts.last_result.get(&id).map(|r| clip(r, LINE_CHARS)),
             steps_done,
             steps_total,
+            starting: rec.start_wanted.is_some() && !facts.live.contains_key(&id),
+            start_error: rec.start_error.clone(),
             id,
         };
         match spaces.iter_mut().find(|s| s.id == space.id) {
@@ -365,6 +381,7 @@ pub fn record_home_with(conn: &Connection, herdr_spaces: Result<Vec<HSpace>, Str
         needs_you.push(NeedsYou {
             kind: match e.kind {
                 EntryKind::Question => "question",
+                EntryKind::Draft => "draft",
                 EntryKind::Guide => "guide",
                 _ => "result",
             }
@@ -380,6 +397,9 @@ pub fn record_home_with(conn: &Connection, herdr_spaces: Result<Vec<HSpace>, Str
             context: e.context,
             recommend: e.recommend,
             steps: e.steps,
+            draft: e.draft,
+            report: e.report,
+            explained: e.explain.is_some(),
         });
     }
     needs_you.sort_by(|a, b| a.created_at.cmp(&b.created_at));
@@ -393,6 +413,7 @@ pub fn record_home_with(conn: &Connection, herdr_spaces: Result<Vec<HSpace>, Str
         counts,
         archived,
         schedule_suggestions: crate::record::schedules::suggestions(conn)?,
+        listener_suggestions: crate::desk::listen::with_free(crate::record::listeners::list(conn)?.into_iter().filter(|l| l.state == "suggested").collect()),
     })
 }
 
@@ -408,6 +429,8 @@ pub struct OverviewTask {
     pub stands: Option<String>,
     pub last_worked_at: String,
     pub created_at: String,
+    pub starting: bool,
+    pub start_error: Option<String>,
 }
 
 /// Every top-level task that has a space, archived ones included, last worked on first.
@@ -416,6 +439,8 @@ pub fn record_overview(conn: &Connection, herdr_spaces: &[HSpace], now: DateTime
     let mut out: Vec<OverviewTask> = store::list_all_records(conn)?
         .into_iter()
         .map(|rec| OverviewTask {
+            starting: rec.start_wanted.is_some() && !facts.live.contains_key(&rec.task.id),
+            start_error: rec.start_error.clone(),
             life: facts.life(&rec),
             last_worked_at: facts.last_worked_at(&rec),
             archived: rec.archived_at.is_some(),
@@ -483,6 +508,10 @@ pub struct TaskPage {
     pub blocked: bool,
     /// 1-3 short lines for Simple: the latest result, else the latest progress, newest first.
     pub summary: Vec<String>,
+    /// The draft to review, or the sent one whose files are still to be attached.
+    pub draft: Option<RecordEntry>,
+    pub starting: bool,
+    pub start_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -503,6 +532,9 @@ pub struct RecordEntry {
     pub context: Option<String>,
     pub recommend: Option<String>,
     pub steps: Vec<GuideStep>,
+    pub draft: Option<DraftInfo>,
+    pub report: Option<ReportInfo>,
+    pub explain: Option<Explanation>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -560,7 +592,7 @@ fn record_entry(conn: &Connection, e: Entry) -> Result<RecordEntry, String> {
         None => None,
     };
     Ok(RecordEntry {
-        answered: e.kind == EntryKind::Question && e.state.as_deref() == Some("answered"),
+        answered: matches!(e.kind, EntryKind::Question | EntryKind::Draft) && e.state.as_deref() == Some("answered"),
         from_session: e.session_id.is_some(),
         id: e.id,
         kind: e.kind.as_str().to_string(),
@@ -575,6 +607,9 @@ fn record_entry(conn: &Connection, e: Entry) -> Result<RecordEntry, String> {
         context: e.context,
         recommend: e.recommend,
         steps: e.steps,
+        draft: e.draft,
+        report: e.report,
+        explain: e.explain,
     })
 }
 
@@ -615,6 +650,11 @@ pub fn record_task_with(conn: &Connection, id: &str, herdr_spaces: &[HSpace], no
         Some(q) => Some(record_entry(conn, q)?),
         None => None,
     };
+    let draft = match store::open_drafts(conn, Some(&task_id))?.into_iter().next() {
+        Some(d) => Some(record_entry(conn, d)?),
+        None => None,
+    };
+    let starting = rec.start_wanted.is_some() && !facts.live.contains_key(&task_id);
     let subtasks = tasks::list_tasks(conn, true).map_err(db_err)?.into_iter().filter(|t| t.parent_id.as_deref() == Some(task_id.as_str())).collect();
     Ok(TaskPage {
         slug: rec.slug,
@@ -644,6 +684,9 @@ pub fn record_task_with(conn: &Connection, id: &str, herdr_spaces: &[HSpace], no
         archived: rec.archived_at.is_some(),
         blocked,
         summary,
+        draft,
+        starting,
+        start_error: rec.start_error,
         task: rec.task,
     })
 }
@@ -664,6 +707,62 @@ pub fn record_answer(conn: &Connection, herdr: &dyn Herdr, data_dir: &Path, ques
         return Err("That question is not open any more.".to_string());
     }
     cli::answer_question(&app_ctx(conn, herdr, data_dir), question_id, || Ok(text.to_string())).map(|_| ())
+}
+
+/// The owner's decision on a draft: `send`, `self`, `change`, `skip`, or `attached` once the files are added by hand.
+/// Everything but `attached` is recorded as an answer and handed to the task's session, as for a question.
+pub fn draft_decide(conn: &Connection, herdr: &dyn Herdr, data_dir: &Path, entry_id: &str, action: &str, text: Option<&str>) -> Result<(), String> {
+    const GONE: &str = "That draft is not waiting any more.";
+    let entry = store::get_entry(conn, entry_id)?.filter(|e| e.kind == EntryKind::Draft && e.state.as_deref() == Some("open")).ok_or(GONE)?;
+    let mut info = entry.draft.clone().ok_or(GONE)?;
+    let (from, mut body) = (info.stage.clone(), entry.body.clone());
+    let answer = match action {
+        "attached" if from == "attach" => None,
+        _ if from != "review" => return Err("That draft has been decided already.".to_string()),
+        "send" => Some(match text.map(|t| t.replace("\r\n", "\n").trim().to_string()) {
+            Some(t) if t.is_empty() => return Err("The message is empty.".to_string()),
+            Some(t) if t != body => {
+                body = t;
+                format!("Send this version instead, exactly as written:\n\n{body}")
+            }
+            _ => "Send it as written.".to_string(),
+        }),
+        "self" => Some("I sent it myself. Do not send it.".to_string()),
+        "change" => {
+            let change = text.map(str::trim).filter(|t| !t.is_empty()).ok_or("Write what to change first.")?;
+            Some(format!("Do not send it yet. Change this: {change}"))
+        }
+        "skip" => Some("Do not send it.".to_string()),
+        "attached" => return Err("Send the draft first.".to_string()),
+        other => return Err(format!("Unknown action {other:?}; use send, self, change, skip or attached.")),
+    };
+    let attach = action == "send" && info.files_by == "owner" && !info.files.is_empty();
+    info.stage = if attach { "attach" } else { "done" }.to_string();
+    let stored = serde_json::to_string(&info).map_err(|e| format!("Could not store that: {e}"))?;
+    // One statement that only moves a draft still at the stage just read, so two clicks cannot decide it twice.
+    let moved = conn
+        .execute(
+            "UPDATE entries SET body = ?2, state = ?3, data = json_set(data, '$.draft', json(?4)), delivered_at = coalesce(delivered_at, ?6)
+             WHERE id = ?1 AND state = 'open' AND json_extract(data, '$.draft.stage') = ?5",
+            rusqlite::params![entry_id, body, if attach { "open" } else { "answered" }, stored, from, crate::models::now_iso()],
+        )
+        .map_err(db_err)?;
+    if moved == 0 {
+        return Err(GONE.to_string());
+    }
+    let Some(answer) = answer else { return Ok(()) };
+    if body != entry.body
+        && let Some(edited) = store::get_entry(conn, entry_id)?
+    {
+        store::index_draft(conn, &edited)?;
+    }
+    store::add_entry(
+        conn,
+        &store::NewEntry { task_id: &entry.task_id, kind: EntryKind::Answer, body: &answer, why: None, replaces: None, source_id: None, answer_to: Some(entry_id), session_id: None },
+    )?;
+    let rec = store::resolve_task(conn, &entry.task_id)?;
+    cli::hand_over(&app_ctx(conn, herdr, data_dir), &rec);
+    Ok(())
 }
 
 /// Marks a result or a guide as seen, so Home and the front desk list stop showing it.
@@ -822,6 +921,7 @@ pub fn file_exists(path: &str) -> bool {
 pub mod cmd {
     use super::*;
     use crate::commands::{lock_db, AppState};
+    use crate::record::explain;
     use crate::record::herdr_tui::pick_herdr;
     use tauri::State;
 
@@ -918,6 +1018,24 @@ pub mod cmd {
         })
         .await
         .map_err(|e| e.to_string())?
+    }
+
+    #[tauri::command]
+    pub async fn draft_decide(state: State<'_, AppState>, entry_id: String, action: String, text: Option<String>) -> CmdResult<()> {
+        with_herdr(&state, move |conn, data_dir| super::draft_decide(conn, pick_herdr(conn).as_ref(), data_dir, &entry_id, &action, text.as_deref())).await
+    }
+
+    /// One short Claude call that explains a question or a draft, stored with the entry. The database is not locked while it runs.
+    #[tauri::command]
+    pub async fn question_explain(state: State<'_, AppState>, entry_id: String, again: bool) -> CmdResult<Explanation> {
+        let prepared = explain::prepare(&*lock_db(&state.db)?, &entry_id, again)?;
+        let request = match prepared {
+            explain::Prepared::Stored(found) => return Ok(found),
+            explain::Prepared::Ask(request) => request,
+        };
+        let found = explain::ask(&request, &state.data_dir).await?;
+        explain::keep(&*lock_db(&state.db)?, &entry_id, &found)?;
+        Ok(found)
     }
 
     #[tauri::command]

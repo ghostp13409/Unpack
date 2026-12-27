@@ -184,6 +184,53 @@ pub fn history(conn: &Connection, desk_id: &str) -> Result<Vec<DeskEvent>, Strin
     rows.collect::<rusqlite::Result<_>>().map_err(db_err)
 }
 
+/// How many events one page of a chat has, how far it may be stretched back, and how much of a tool's output goes to the screen.
+pub const PAGE_EVENTS: usize = 150;
+pub const PAGE_MAX: usize = 400;
+const TOOL_SHOWN: usize = 2000;
+
+/// The newest events with `seq` below `before` (all when `None`), oldest first, and whether there are older ones.
+/// The page is stretched back to the nearest owner turn or update, so it never starts in the middle of an answer.
+pub fn history_page(conn: &Connection, desk_id: &str, before: Option<i64>, limit: Option<u32>) -> Result<(Vec<DeskEvent>, bool), String> {
+    let limit = limit.map(|n| n as usize).unwrap_or(PAGE_EVENTS).clamp(1, PAGE_MAX);
+    let mut stmt = conn
+        .prepare("SELECT id, desk_id, kind, body, created_at FROM desk_events WHERE desk_id = ?1 AND (?2 IS NULL OR id < ?2) ORDER BY id DESC")
+        .map_err(db_err)?;
+    let mut page: Vec<DeskEvent> = Vec::new();
+    let mut more = false;
+    for row in stmt.query_map(params![desk_id, before], row_to_event).map_err(db_err)? {
+        let starts_well = page.last().is_some_and(|e| matches!(e.kind.as_str(), "user" | "update"));
+        if page.len() >= PAGE_MAX || (page.len() >= limit && starts_well) {
+            more = true;
+            break;
+        }
+        page.push(row.map_err(db_err)?);
+    }
+    page.reverse();
+    Ok((page, more))
+}
+
+pub fn event(conn: &Connection, seq: i64) -> Result<DeskEvent, String> {
+    conn.query_row("SELECT id, desk_id, kind, body, created_at FROM desk_events WHERE id = ?1", [seq], row_to_event)
+        .optional()
+        .map_err(db_err)?
+        .ok_or_else(|| "That line is not there.".to_string())
+}
+
+/// An event as the screen gets it: long tool output is cut and marked `cut`; the stored row keeps all of it.
+pub fn for_screen(ev: &DeskEvent) -> std::borrow::Cow<'_, DeskEvent> {
+    if ev.kind == "tool_result"
+        && let Some(text) = ev.body["text"].as_str()
+        && let Some((end, _)) = text.char_indices().nth(TOOL_SHOWN)
+    {
+        let mut short = ev.clone();
+        short.body["text"] = Value::from(&text[..end]);
+        short.body["cut"] = Value::from(true);
+        return std::borrow::Cow::Owned(short);
+    }
+    std::borrow::Cow::Borrowed(ev)
+}
+
 /// The `update` events stored since the owner last wrote to this desk, oldest first.
 pub fn updates_since_last_user_turn(conn: &Connection, desk_id: &str) -> Result<Vec<DeskEvent>, String> {
     let mut stmt = conn
@@ -200,12 +247,12 @@ pub fn updates_since_last_user_turn(conn: &Connection, desk_id: &str) -> Result<
 /// Stores the owner's turn and returns it with the updates that have come in since the last one, in one step,
 /// so an update arriving at the same moment lands either in this turn's note or in the next one, never in neither.
 pub fn begin_user_turn(conn: &Connection, desk_id: &str, text: &str) -> Result<(DeskEvent, Vec<DeskEvent>), String> {
-    begin_turn(conn, desk_id, text, None)
+    begin_turn(conn, desk_id, text, None, false)
 }
 
 /// `begin_user_turn`, for a turn that may come from a schedule (`scheduled` is its title; the chat marks the turn).
 /// A scheduled turn does not name the chat.
-pub fn begin_turn(conn: &Connection, desk_id: &str, text: &str, scheduled: Option<&str>) -> Result<(DeskEvent, Vec<DeskEvent>), String> {
+pub fn begin_turn(conn: &Connection, desk_id: &str, text: &str, scheduled: Option<&str>, listener: bool) -> Result<(DeskEvent, Vec<DeskEvent>), String> {
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate).map_err(db_err)?;
     let updates = updates_since_last_user_turn(&tx, desk_id)?;
     let first: bool = tx.query_row("SELECT count(*) = 0 FROM desk_events WHERE desk_id = ?1 AND kind = 'user'", [desk_id], |r| r.get(0)).map_err(db_err)?;
@@ -215,10 +262,13 @@ pub fn begin_turn(conn: &Connection, desk_id: &str, text: &str, scheduled: Optio
     if text.trim() == CHECK_FOR_UPDATES {
         crate::record::cfg_set(&tx, "record.last_checked", &now_iso())?;
     }
-    let body = match scheduled {
+    let mut body = match scheduled {
         Some(title) => serde_json::json!({"text": text, "scheduled": title}),
         None => serde_json::json!({"text": text}),
     };
+    if listener {
+        body["listener"] = serde_json::json!(true);
+    }
     let event = append_event(&tx, desk_id, "user", &body)?;
     touch(&tx, desk_id)?;
     tx.commit().map_err(db_err)?;
@@ -254,7 +304,7 @@ pub fn desk_tasks(conn: &Connection, desk_id: &str, session: &std::collections::
     let mut out = Vec::new();
     for rec in tasks {
         let id = &rec.task.id;
-        let question = crate::record::store::open_questions(conn, Some(id))?.into_iter().next().map(|q| q.id);
+        let question = crate::record::store::waiting_for_owner(conn, Some(id))?.into_iter().next().map(|q| q.id);
         // Only the newest result or guide counts; an older one the owner skipped is not news any more.
         let unseen: Option<String> = conn
             .query_row("SELECT id, state FROM entries WHERE task_id = ?1 AND kind IN ('result', 'guide') ORDER BY created_at DESC, rowid DESC LIMIT 1", [id], |r| {
@@ -433,6 +483,62 @@ mod tests {
         assert_eq!(preview(&conn, &d.id), "Two tasks.");
         append_event(&conn, &d.id, "user", &json!({"text": "x".repeat(200)})).unwrap();
         assert_eq!(preview(&conn, &d.id).chars().count(), 81);
+    }
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::*;
+    use crate::db::open_memory;
+    use serde_json::json;
+
+    fn add(conn: &Connection, desk: &str, kind: &str) -> i64 {
+        append_event(conn, desk, kind, &json!({})).unwrap().seq
+    }
+
+    #[test]
+    fn a_page_starts_at_a_turn_and_says_when_there_is_more() {
+        let conn = open_memory().unwrap();
+        let d = create(&conn, None, None).unwrap().id;
+        let first = add(&conn, &d, "user");
+        for _ in 0..5 {
+            add(&conn, &d, "assistant");
+        }
+        let second = add(&conn, &d, "update");
+        for _ in 0..3 {
+            add(&conn, &d, "assistant");
+        }
+        let (page, more) = history_page(&conn, &d, None, Some(2)).unwrap();
+        assert_eq!((page.len(), page[0].seq, more), (4, second, true), "stretched back to the update");
+        assert!(page.windows(2).all(|w| w[0].seq < w[1].seq), "oldest first");
+        let (older, more) = history_page(&conn, &d, Some(second), Some(2)).unwrap();
+        assert_eq!((older.len(), older[0].seq, more), (6, first, false));
+        assert_eq!(history_page(&conn, &d, None, None).unwrap().0.len(), 10);
+        assert_eq!(history_page(&conn, &d, Some(first), None).unwrap(), (Vec::new(), false));
+    }
+
+    #[test]
+    fn a_page_is_never_longer_than_the_cap() {
+        let conn = open_memory().unwrap();
+        let d = create(&conn, None, None).unwrap().id;
+        add(&conn, &d, "user");
+        for _ in 0..PAGE_MAX + 20 {
+            add(&conn, &d, "assistant");
+        }
+        let (page, more) = history_page(&conn, &d, None, Some(100_000)).unwrap();
+        assert_eq!((page.len(), more), (PAGE_MAX, true));
+    }
+
+    #[test]
+    fn long_tool_output_is_cut_for_the_screen_only() {
+        let conn = open_memory().unwrap();
+        let d = create(&conn, None, None).unwrap().id;
+        let long = append_event(&conn, &d, "tool_result", &json!({"tool_use_id": "t", "text": "é".repeat(2001), "is_error": false})).unwrap();
+        let shown = for_screen(&long);
+        assert_eq!((shown.body["text"].as_str().unwrap().chars().count(), shown.body["cut"].as_bool()), (2000, Some(true)));
+        assert_eq!(event(&conn, long.seq).unwrap().body, long.body, "the stored line keeps it all");
+        let exact = append_event(&conn, &d, "tool_result", &json!({"text": "x".repeat(2000)})).unwrap();
+        assert!(for_screen(&exact).body.get("cut").is_none());
     }
 }
 

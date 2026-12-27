@@ -1,12 +1,13 @@
-import { ArrowDown, ChevronRight, Clock, MessagesSquare, MoreHorizontal, Pencil, Plus, SquareTerminal, X } from "lucide-react";
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ArrowDown, Bell, ChevronRight, Clock, History, MessagesSquare, MoreHorizontal, Pencil, Plus, SquareTerminal, X } from "lucide-react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as api from "../lib/api";
 import { AccountMenu } from "../components/AccountMenu";
 import { Button } from "../components/Button";
 import { ChatItemView } from "../components/chat/ChatItemView";
 import { Composer } from "../components/chat/Composer";
 import { ScheduleSwitch } from "../components/ScheduleSwitch";
-import { fold } from "../lib/chat/model";
+import { makeFolder } from "../lib/chat/model";
+import { groupRuns, runIsOpen, toggleRun, TRIM_AT, type RunBlock } from "../lib/chat/paging";
 import { groupDesks, latestDesk } from "../lib/desks";
 import { hasLoginChoice, loginOptions } from "../lib/profile";
 import { plainLine, whenTiny } from "../lib/record";
@@ -274,9 +275,32 @@ function DeskSchedules({ desk }: { desk: Desk }) {
   );
 }
 
+/** Earlier turns of one schedule or message watch, as one line that opens. The turns follow it, not inside it. */
+function RunLine({ run, open, onToggle }: { run: RunBlock; open: boolean; onToggle: (run: RunBlock) => void }) {
+  return (
+    <button className="run-line" onClick={() => onToggle(run)} aria-expanded={open}>
+      <ChevronRight size={13} className={`chev ${open ? "open" : ""}`} />
+      {run.listener ? <Bell size={12} /> : <Clock size={12} />}
+      {run.title} · {run.count} earlier {run.count === 1 ? "run" : "runs"}
+    </button>
+  );
+}
+
 function Conversation({ desk }: { desk: Desk }) {
   const events = useDesks((s) => s.events[desk.id]);
-  const conv = useMemo(() => fold(events ?? []), [events]);
+  const more = useDesks((s) => s.more[desk.id] ?? false);
+  const loadingEarlier = useDesks((s) => s.loadingEarlier[desk.id] ?? false);
+  const loadEarlier = useDesks((s) => s.loadEarlier);
+  const trim = useDesks((s) => s.trim);
+  const leave = useDesks((s) => s.leave);
+  const folder = useMemo(makeFolder, [desk.id]);
+  const conv = useMemo(() => folder(events ?? []), [folder, events]);
+  const blocks = useMemo(() => groupRuns(conv.items), [conv]);
+  const [openTurns, setOpenTurns] = useState<Set<string>>(() => new Set());
+  const onToggleRun = useCallback((run: RunBlock) => setOpenTurns((o) => toggleRun(run, o)), []);
+  const newest = events?.[events.length - 1];
+  /** While an earlier page goes in: how far the view was from the end. */
+  const fromEnd = useRef<number | null>(null);
   const working = conv.status ? conv.status === "working" || conv.status === "starting" : desk.state === "working";
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -291,10 +315,34 @@ function Conversation({ desk }: { desk: Desk }) {
   }, [desk.id]);
 
   // Follow the answer while it is written, unless the owner scrolled up to read.
+  // After an earlier page, stay on the lines that were being read.
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    if (fromEnd.current !== null) {
+      el.scrollTop = el.scrollHeight - fromEnd.current;
+      fromEnd.current = null;
+      // A short chat may still be at its end: then keep following it.
+      stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+      setAtBottom(stick.current);
+    } else if (stick.current) el.scrollTop = el.scrollHeight;
   }, [conv, thinking, desk.id]);
+
+  // A very long chat is cut from the top while the owner is at its end. Only a new newest event or a scroll
+  // to the end does this, never an earlier page going in.
+  useEffect(() => {
+    if (stick.current && (useDesks.getState().events[desk.id]?.length ?? 0) > TRIM_AT) trim(desk.id);
+  }, [newest, atBottom, desk.id, trim]);
+
+  useEffect(() => () => leave(desk.id), [desk.id, leave]);
+
+  const showEarlier = () =>
+    void loadEarlier(desk.id, () => {
+      const el = scroller.current;
+      if (!el) return;
+      stick.current = false;
+      fromEnd.current = el.scrollHeight - el.scrollTop;
+    });
 
   const onScroll = () => {
     const el = scroller.current;
@@ -323,13 +371,24 @@ function Conversation({ desk }: { desk: Desk }) {
       </header>
       <div className="conv-scroll" ref={scroller} onScroll={onScroll}>
         <div className="conv-col">
+          {more && events !== undefined && (
+            <button className="conv-earlier" onClick={showEarlier} disabled={loadingEarlier}>
+              <History size={13} /> {loadingEarlier ? "Loading…" : "Show earlier messages"}
+            </button>
+          )}
           {events === undefined ? null : conv.items.length === 0 ? (
             <div className="conv-empty">
               <MessagesSquare size={22} strokeWidth={1.5} />
               <p>Ask anything, or paste a message, email or transcript.</p>
             </div>
           ) : (
-            conv.items.map((item) => <ChatItemView key={item.key} item={item} live={working} />)
+            // One flat list, so a message is never drawn anew when it moves into a fold.
+            blocks.flatMap((b) => {
+              if (b.type === "item") return [<ChatItemView key={b.key} item={b.item} live={working} />];
+              const open = runIsOpen(b, openTurns);
+              const line = <RunLine key={b.key} run={b} open={open} onToggle={onToggleRun} />;
+              return open ? [line, ...b.items.map((item) => <ChatItemView key={item.key} item={item} live={working} />)] : [line];
+            })
           )}
           {thinking && (
             <div className="msg-working" aria-live="polite">

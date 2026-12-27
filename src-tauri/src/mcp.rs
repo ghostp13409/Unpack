@@ -236,6 +236,10 @@ impl Server {
             }
             _ => task,
         };
+        // The app starts its session; a sub-task or one made already finished is left alone.
+        if task.parent_id.is_none() && matches!(task.status, Status::Todo | Status::InProgress) {
+            crate::record::store::want_start(&conn, &task.id)?;
+        }
         Ok(json!(task))
     }
 
@@ -933,6 +937,8 @@ mod tests {
         let (_, err) = call(&s, "create_task", json!({"title": "x", "parent_id": "missing"}));
         assert!(err);
         let t = ok(&s, "create_task", json!({"title": "x"}));
+        let wanted: bool = s.conn().unwrap().query_row("SELECT start_wanted IS NOT NULL FROM tasks WHERE id = ?1", [t["id"].as_str().unwrap()], |r| r.get(0)).unwrap();
+        assert!(wanted, "a new task asks for its session");
         let (msg, err) = call(&s, "update_task", json!({"id": t["id"]}));
         assert!(err && msg.as_str().unwrap().contains("Nothing to change"));
         let (_, err) = call(&s, "update_task", json!({"id": t["id"], "parent_id": t["id"]}));

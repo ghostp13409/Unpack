@@ -13,6 +13,11 @@
   border-bottom: 1px solid var(--border);
   user-select: none;
 }
+/* Room for the traffic lights the system draws over the top left corner. */
+.titlebar.mac {
+  padding-left: 76px;
+  padding-right: 8px;
+}
 .tb-brand {
   display: flex;
   align-items: center;
@@ -1098,4 +1103,58 @@
     opacity: 0;
     transform: translateY(-28px);
   }
+}
+
+/* Start, under a task that has no session yet */
+.task-card-wrap {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.task-card-wrap > .task-card {
+  flex: 1;
+}
+.start-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 2px;
+}
+.start-error {
+  color: var(--danger);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+/* In All work, Start sits at the end of the row; an error goes under it. */
+.ov-startable {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 10px;
+  border-top: 1px solid var(--border);
+}
+.ov-startable:first-child {
+  border-top: none;
+}
+.ov-startable > .ov-row {
+  flex: 1;
+  min-width: 0;
+  border-top: none;
+}
+.ov-startable > .start-line {
+  display: contents;
+}
+.ov-startable .start-error {
+  flex-basis: 100%;
+  padding: 0 10px 10px;
+}
+/* The dismiss button stays in the corner, however long the title is. */
+.ny-card .ny-head:has(.ny-dismiss) {
+  position: relative;
+  padding-right: 28px;
+}
+.ny-card .ny-dismiss {
+  position: absolute;
+  top: -3px;
+  right: -4px;
 }

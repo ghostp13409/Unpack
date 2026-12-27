@@ -49,13 +49,13 @@ impl Reply {
     }
 }
 
-const USAGE: &str = "Commands: new, find, search, status, show, note, stand, step add|done|list, ask, report, guide, answer, tell, inbox, wait, \
-file add, source add, watch add|done|list|checked, achieve, goal add|list|link|done|drop, achievement draft|import, config get|set, profile show|add, brief, recall, open, account, park, close, hold, move, space list|rename, schedule suggest|list, sweep, tree add|done. \
+const USAGE: &str = "Commands: new, find, search, status, show, note, stand, step add|done|list, ask, draft, report, guide, answer, tell, inbox, wait, \
+file add, source add, watch add|done|list|checked, achieve, goal add|list|link|done|drop, achievement draft|import, config get|set, profile show|add, brief, recall, open, account, park, close, hold, move, space list|rename, schedule suggest|list, listen suggest|list, sweep, tree add|done. \
 Add --help to any of them to see how it is used.";
 
 /// How each command is used, for `unpack <command> --help`.
-const VERB_USAGE: [(&str, &str); 38] = [
-    ("new", "unpack new --space <space> --title \"<the outcome asked for>\" [--new-space]\nRun `unpack space list` first; --new-space only when no space fits."),
+const VERB_USAGE: [(&str, &str); 40] = [
+    ("new", "unpack new --space <space> --title \"<the outcome asked for>\" [\"<the ask in full>\"] [--source <source id>] [--later] [--new-space]\nStarts the task's session by itself and hands it the ask: do not `tell` the same ask again. --later adds it without starting.\nRun `unpack space list` first; --new-space only when no space fits."),
     ("find", "unpack find <words>"),
     ("search", "unpack search <words>"),
     ("status", "unpack status"),
@@ -64,7 +64,8 @@ const VERB_USAGE: [(&str, &str); 38] = [
     ("stand", "unpack stand \"<where it stands>\" [--next \"<next step>\"]"),
     ("step", "unpack step add \"<step>\" | unpack step done \"<text or number>\" | unpack step list"),
     ("ask", "unpack ask \"<the question, one or two sentences>\" [--context \"<what the owner needs to know to answer>\"] --options \"A | B\" [--recommend \"A\"]\nUse --open instead of --options when there are no fixed answers. One decision per question."),
-    ("report", "unpack report \"<2-4 sentences: what was done, what the owner should look at or do next>\" [--file <path>]..."),
+    ("report", "unpack report \"<2-4 sentences: what was done, what the owner should look at or do next>\" [--outcome done|partly|blocked] [--did \"<one thing done>\"]... [--check \"<what the owner should look at or do>\"]... [--link \"<title> | <url>\"]... [--file <path>]..."),
+    ("draft", "unpack draft --via teams|email|c2c|jira|<other> --to \"<name>\" [--to ...] [--where \"<chat, channel or thread>\"] [--subject \"<subject>\"] (--body-file <path> | \"<message>\") [--file <path>]... [--files-by owner|session] [--about \"<one line: what this is for>\"]\nShows the owner a message before it leaves in their name. Write it exactly as it will be sent; use --body-file for anything longer than one line.\n--files-by owner (the default): the owner attaches the files by hand. session: you attach them yourself."),
     ("guide", "unpack guide \"<title>\" --step \"<one action>\" [--cmd \"<exact command>\"] [--link \"<url>\"] --step \"...\"\n1 to 8 steps; --cmd and --link belong to the step before them."),
     ("answer", "unpack answer <question id> \"<answer>\""),
     ("tell", "unpack tell <task> \"<what to pass on>\" [--source <source id>]"),
@@ -91,15 +92,17 @@ const VERB_USAGE: [(&str, &str); 38] = [
     ("tree", "unpack tree add <repository folder> [--branch B] | unpack tree done"),
     ("suggest", "unpack suggest --space <space> --title \"<title>\" \"<the ask, and who it is from>\""),
     ("schedule", "unpack schedule suggest --title \"<short name>\" (--every 30m|2h | --daily 08:30 [--weekdays]) \"<what to do each time>\" | unpack schedule list\nOffers something to happen regularly; the owner decides. A front desk command."),
+    ("listen", "unpack listen suggest --source teams|email --title \"<short name>\" [--person \"<name>\"]... [--word \"<word>\"]... [--every 5m] [\"<what to do with the messages>\"] | unpack listen list\nOffers to watch for new messages and wake a front desk; the owner decides. A front desk command."),
     ("import", "unpack import <file.json> [--session <id>] [--account <account>] [--skip 2,5]"),
     ("hook", "unpack hook session-start|stop (run by Claude Code itself)"),
 ];
 
-const SWITCHES: [&str; 12] = ["--json", "--full", "--desk", "--dropped", "--force", "--open", "--new-space", "--off", "--weekdays", "--active", "--all", "--keep"];
+const SWITCHES: [&str; 13] = ["--later", "--json", "--full", "--desk", "--dropped", "--force", "--open", "--new-space", "--off", "--weekdays", "--active", "--all", "--keep"];
 /// Options that take a value. Any other `--word` is part of the text.
 const VALUE_FLAGS: [&str; 14] = ["space", "title", "task", "why", "replaces", "next", "source", "kind", "sender", "file", "text", "ref", "summary", "timeout"];
 const MORE_VALUE_FLAGS: [&str; 16] = ["to", "background", "value", "account", "branch", "session", "skip", "options", "resume", "context", "recommend", "step", "cmd", "link", "every", "daily"];
 const GOAL_VALUE_FLAGS: [&str; 9] = ["goal", "aim", "started", "problem", "did", "result", "helped", "metric", "from"];
+const WORK_VALUE_FLAGS: [&str; 11] = ["person", "word", "via", "where", "subject", "body-file", "files-by", "about", "outcome", "did", "check"];
 const POLL: Duration = Duration::from_secs(2);
 /// A task session's `unpack wait` never waits longer than this: it is run after being told something arrived.
 const TASK_WAIT_MAX: u64 = 5;
@@ -112,9 +115,17 @@ const OPTION_MAX: usize = 60;
 const REPORT_MAX: usize = 700;
 const GUIDE_STEPS_MAX: usize = 8;
 const STEP_MAX: usize = 200;
+const DRAFT_MAX: usize = 8000;
+const DID_MAX: usize = 6;
+const CHECK_MAX: usize = 4;
+const REPORT_LINE_MAX: usize = 200;
 
 /// The rules a session opened now is briefed with. The launch script sets `UNPACK_RULES` to it.
-pub const RULES_VERSION: u32 = 2;
+pub const RULES_VERSION: u32 = 3;
+/// Sessions briefed with rules older than this work as 0.6.0 did.
+const LEGACY_BELOW: u32 = 2;
+/// From these rules on, `ask` refuses to carry a message to send.
+const DRAFT_RULES: u32 = 3;
 /// What 0.6.0 said after `unpack ask`; sessions it opened still keep a waiter running.
 const ASKED_V1: &str = "Asked. Keep `unpack wait` running; the answer arrives there.";
 /// A 0.6.0 session's waiter waits this long unless told otherwise.
@@ -127,8 +138,12 @@ const STAMP_EVERY: Duration = Duration::from_secs(5);
 /// working by them: `ask`, `report`, `wait`, the hooks and the brief behave for it as they did in 0.6.0.
 /// A front desk is never legacy: it gets its rules as arguments every time it starts.
 pub fn legacy_session(task_env: Option<&str>, desk_env: Option<&str>, rules_env: Option<&str>) -> bool {
-    let rules = rules_env.and_then(|r| r.trim().parse::<u32>().ok()).unwrap_or(0);
-    task_env.is_some_and(|t| !t.trim().is_empty()) && desk_env.is_none_or(|d| d.trim().is_empty()) && rules < RULES_VERSION
+    let rules = rules_number(rules_env);
+    task_env.is_some_and(|t| !t.trim().is_empty()) && desk_env.is_none_or(|d| d.trim().is_empty()) && rules < LEGACY_BELOW
+}
+
+fn rules_number(rules_env: Option<&str>) -> u32 {
+    rules_env.and_then(|r| r.trim().parse::<u32>().ok()).unwrap_or(0)
 }
 
 fn legacy(ctx: &Ctx) -> bool {
@@ -151,7 +166,7 @@ impl Args {
                 Some(name) if SWITCHES.contains(&a.as_str()) => {
                     flags.insert(name.to_string(), "1".to_string());
                 }
-                Some(name) if VALUE_FLAGS.contains(&name) || MORE_VALUE_FLAGS.contains(&name) || GOAL_VALUE_FLAGS.contains(&name) => {
+                Some(name) if VALUE_FLAGS.contains(&name) || MORE_VALUE_FLAGS.contains(&name) || GOAL_VALUE_FLAGS.contains(&name) || WORK_VALUE_FLAGS.contains(&name) => {
                     let value = args.get(i + 1).ok_or_else(|| format!("{a} needs a value."))?;
                     flags.insert(name.to_string(), value.clone());
                     order.push((name.to_string(), value.clone()));
@@ -221,7 +236,8 @@ fn dispatch(ctx: &Ctx, a: &Args) -> Result<Reply, String> {
     let renames_space = command == "space" && a.pos.get(1).map(String::as_str) == Some("rename");
     let adds_to_profile = command == "profile" && a.pos.get(1).map(String::as_str) == Some("add");
     let suggests_schedule = command == "schedule" && a.pos.get(1).map(String::as_str) == Some("suggest");
-    if ctx.task_env.is_some() && (DESK_ONLY.contains(&command) || sets_config || renames_space || adds_to_profile || suggests_schedule) {
+    let suggests_listener = command == "listen" && a.pos.get(1).map(String::as_str) == Some("suggest");
+    if ctx.task_env.is_some() && (DESK_ONLY.contains(&command) || sets_config || renames_space || adds_to_profile || suggests_schedule || suggests_listener) {
         return Err(format!("`{command}` is a front desk command; a task session cannot run it. Need something from the owner? unpack ask \"<question>\""));
     }
     // A front desk in the app reads mail and messages; what it reads must never be able to change what it is allowed to do.
@@ -238,6 +254,7 @@ fn dispatch(ctx: &Ctx, a: &Args) -> Result<Reply, String> {
         Some("stand") => cmd_stand(ctx, a),
         Some("ask") => cmd_ask(ctx, a),
         Some("report") => cmd_report(ctx, a),
+        Some("draft") => cmd_draft(ctx, a),
         Some("guide") => cmd_guide(ctx, a),
         Some("step") => cmd_step(ctx, a),
         Some("hold") => cmd_hold(ctx, a),
@@ -266,6 +283,7 @@ fn dispatch(ctx: &Ctx, a: &Args) -> Result<Reply, String> {
         Some("import") => cmd_import(ctx, a),
         Some("suggest") => cmd_suggest(ctx, a),
         Some("schedule") => cmd_schedule(ctx, a),
+        Some("listen") => cmd_listen(ctx, a),
         Some("tree") => cmd_tree(ctx, a),
         Some(other) => Err(format!("Unknown command {other:?}. {USAGE}")),
         None => Err(USAGE.to_string()),
@@ -308,6 +326,7 @@ pub(crate) fn state_word(rec: &TaskRecord, session: Option<&str>) -> &'static st
         },
         (_, WorkState::Parked) => "parked",
         (_, WorkState::NeedsYou) => "needs you",
+        (_, WorkState::None) if rec.start_wanted.is_some() => "starting",
         (_, WorkState::None) => "not started",
     }
 }
@@ -371,9 +390,36 @@ fn cmd_new(ctx: &Ctx, a: &Args) -> Result<Reply, String> {
     let space = a.flag("space").ok_or("Give the space: --space <name>.")?;
     let title = a.flag("title").ok_or("Give the title: --title <title>.")?;
     known_space(ctx, a, space)?;
+    // Read before the task is made, so a mistyped option leaves nothing behind.
+    let ask = if a.pos.len() > 1 { written(ctx, a, 1)? } else { title.trim().to_string() };
     let rec = store::create_task(ctx.conn, space, title)?;
+    store::add_entry(
+        ctx.conn,
+        &NewEntry { task_id: &rec.task.id, kind: EntryKind::Ask, body: &ask, why: None, replaces: None, source_id: a.flag("source"), answer_to: None, session_id: None },
+    )?;
+    // A new session reads the ask in its brief, so it is not handed over a second time as news.
+    store::take_undelivered(ctx.conn, Side::Task, std::slice::from_ref(&rec.task.id))?;
     stamp_desk(ctx, &rec.task.id)?;
-    Ok(Reply::new(format!("{}  {}", rec.slug, rec.task.id), json!({"slug": rec.slug, "id": rec.task.id, "space": space})))
+    let mut text = format!("{}  {}", rec.slug, rec.task.id);
+    let mut session = None;
+    if !a.has("later") {
+        store::want_start(ctx.conn, &rec.task.id)?;
+        let line = start_now(ctx, &rec.task.id);
+        text = format!("{text}\n{line}");
+        session = Some(line);
+    }
+    Ok(Reply::new(text, json!({"slug": rec.slug, "id": rec.task.id, "space": space, "session": session})))
+}
+
+/// One try at once for a task just made. It never fails the command: what did not start now is tried again by the app.
+fn start_now(ctx: &Ctx, task_id: &str) -> String {
+    let tried = store::resolve_task(ctx.conn, task_id).and_then(|rec| session::start_one(ctx.conn, ctx.herdr, &ctx.data_dir, chrono::Utc::now(), &rec));
+    match tried {
+        Ok(session::AutoStart::Started) => "Session: started.".to_string(),
+        Ok(session::AutoStart::NoHerdr(_)) => "Session: starts as soon as Herdr is running.".to_string(),
+        Ok(session::AutoStart::Skipped) => "Session: starting.".to_string(),
+        Ok(session::AutoStart::Failed(e)) | Err(e) => format!("Session: not started yet ({e}). Unpack tries again."),
+    }
 }
 
 fn cmd_find(ctx: &Ctx, a: &Args) -> Result<Reply, String> {
@@ -451,6 +497,11 @@ fn cmd_show(ctx: &Ctx, a: &Args) -> Result<Reply, String> {
         out.push("Open questions:".to_string());
         out.extend(questions.iter().map(|q| format!("  {}  {}", short(&q.id), q.body)));
     }
+    let drafts = store::open_drafts(ctx.conn, Some(id))?;
+    if !drafts.is_empty() {
+        out.push("Drafts waiting for the owner:".to_string());
+        out.extend(drafts.iter().map(|d| format!("  {}  {}", short(&d.id), draft_line(d))));
+    }
     if !watches.is_empty() {
         out.push("Waiting on:".to_string());
         out.extend(watches.iter().map(|w| format!("  {}  {} (since {})", short(&w.id), w.what, &w.since[..10])));
@@ -469,7 +520,7 @@ fn cmd_show(ctx: &Ctx, a: &Args) -> Result<Reply, String> {
             }
         }
     }
-    Ok(Reply::new(out.join("\n"), json!({"task": rec, "questions": questions, "watches": watches, "files": files, "entries": entries})))
+    Ok(Reply::new(out.join("\n"), json!({"task": rec, "questions": questions, "drafts": drafts, "watches": watches, "files": files, "entries": entries})))
 }
 
 // ---- what a session writes ----
@@ -595,6 +646,10 @@ fn cmd_ask(ctx: &Ctx, a: &Args) -> Result<Reply, String> {
     let rec = task_of(ctx, a)?;
     let question = written(ctx, a, 1)?;
     let context = written_flag(ctx, a, "context").filter(|c| !c.trim().is_empty());
+    let sends = |o: &str| o.trim().to_lowercase().starts_with("send");
+    if rules_number(ctx.rules_env.as_deref()) >= DRAFT_RULES && a.flag("options").unwrap_or("").split('|').any(sends) {
+        return Err("To show a message for the owner to approve, use unpack draft. It shows who it goes to, the message and its files. See: unpack draft --help".to_string());
+    }
     let (options, recommend) = if legacy(ctx) {
         loose_ask(a.flag("options"), a.flag("recommend"))
     } else {
@@ -637,16 +692,123 @@ fn cmd_report(ctx: &Ctx, a: &Args) -> Result<Reply, String> {
         return Err("Too long. Say the result in 2-4 sentences. Put detail in a file and add --file <path>.".to_string());
     }
     let files = a.all("file").into_iter().map(|f| named_file(ctx, f)).collect::<Result<Vec<_>, _>>()?;
+    let report = report_info(ctx, a, &files)?;
+    let data = report.map(|r| json!({"report": r}));
     let session = own_session(ctx, &rec)?;
-    let e = store::add_entry(
+    let e = store::add_entry_with(
         ctx.conn,
         &NewEntry { task_id: &rec.task.id, kind: EntryKind::Result, body: body.trim(), why: None, replaces: None, source_id: None, answer_to: None, session_id: session.as_deref() },
+        data.as_ref(),
     )?;
     for f in &files {
-        let name = f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| f.display().to_string());
-        store::add_file(ctx.conn, &rec.task.id, &f.to_string_lossy(), &name, "")?;
+        store::add_file(ctx.conn, &rec.task.id, &f.to_string_lossy(), &file_title(f), "")?;
     }
     Ok(Reply::new("Reported.", json!({"entry": e, "files": files})))
+}
+
+fn file_title(path: &std::path::Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.display().to_string())
+}
+
+fn named(path: &std::path::Path) -> store::NamedFile {
+    store::NamedFile { path: path.to_string_lossy().to_string(), name: file_title(path), exists: true }
+}
+
+/// The parts of a result beyond its paragraph; `None` for a plain `unpack report "..."`.
+fn report_info(ctx: &Ctx, a: &Args, files: &[PathBuf]) -> Result<Option<store::ReportInfo>, String> {
+    let outcome = a.flag("outcome").map(|o| o.trim().to_lowercase());
+    if let Some(o) = &outcome
+        && !matches!(o.as_str(), "done" | "partly" | "blocked")
+    {
+        return Err(format!("--outcome is done, partly or blocked; got {o:?}."));
+    }
+    let list = |name: &str, max: usize| -> Result<Vec<String>, String> {
+        let lines: Vec<String> = a.all(name).into_iter().map(|l| absolutize(l.trim(), &ctx.cwd)).filter(|l| !l.is_empty()).collect();
+        if lines.len() > max {
+            return Err(format!("At most {max} --{name}. Keep the ones the owner needs."));
+        }
+        if let Some(long) = lines.iter().find(|l| chars(l) > REPORT_LINE_MAX) {
+            return Err(format!("A --{name} is at most {REPORT_LINE_MAX} characters. Shorten: {:?}", long.chars().take(60).collect::<String>()));
+        }
+        Ok(lines)
+    };
+    let (did, check) = (list("did", DID_MAX)?, list("check", CHECK_MAX)?);
+    let mut links = Vec::new();
+    for given in a.all("link") {
+        let (title, url) = given.split_once('|').map(|(t, u)| (t.trim(), u.trim())).unwrap_or(("", given.trim()));
+        let lower = url.to_lowercase();
+        if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+            return Err(format!("A --link is \"<title> | <url>\" with an http or https address; got {given:?}."));
+        }
+        links.push(store::ReportLink { title: if title.is_empty() { url } else { title }.to_string(), url: url.to_string() });
+    }
+    if outcome.is_none() && did.is_empty() && check.is_empty() && links.is_empty() && files.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(store::ReportInfo { outcome, did, check, links, files: files.iter().map(|f| named(f)).collect() }))
+}
+
+/// A draft in one line: how it goes, to whom, and how it begins.
+pub(crate) fn draft_line(e: &Entry) -> String {
+    let Some(d) = &e.draft else { return e.body.clone() };
+    let first = e.body.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    let start: String = first.chars().take(100).collect();
+    let cut = if chars(first) > 100 { "…" } else { "" };
+    format!("{} to {}: {start}{cut}", d.via, d.to.join(", "))
+}
+
+/// A message the owner approves before it leaves in their name.
+fn cmd_draft(ctx: &Ctx, a: &Args) -> Result<Reply, String> {
+    let rec = task_of(ctx, a)?;
+    let via = a.flag("via").map(|v| v.trim().to_lowercase()).filter(|v| !v.is_empty()).ok_or("Say how it goes out: --via teams|email|c2c|jira (or another word).")?;
+    let to: Vec<String> = a.all("to").into_iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+    if to.is_empty() {
+        return Err("Say who it goes to: --to \"<name>\" (once for each).".to_string());
+    }
+    let body = match a.flag("body-file") {
+        Some(_) if a.pos.len() > 1 => return Err("Give the message once: --body-file <path> or \"<message>\", not both.".to_string()),
+        Some(path) => {
+            let path = full_path(&ctx.cwd, path)?;
+            std::fs::read_to_string(&path).map_err(|e| format!("Could not read {} as UTF-8 text: {e}", path.display()))?
+        }
+        None => {
+            // The message is sent as written, so paths in it are left as they are.
+            let text = a.text(1).map_err(|_| "Give the message: --body-file <path>, or \"<message>\" for one line.".to_string())?;
+            if text.trim_start().starts_with("--") {
+                return Err(format!("The message starts with an option `draft` does not know.\n{}", verb_help(Some("draft"))));
+            }
+            text
+        }
+    };
+    let body = body.trim_start_matches('\u{feff}').replace("\r\n", "\n").trim().to_string();
+    if body.is_empty() {
+        return Err("The message is empty.".to_string());
+    }
+    if chars(&body) > DRAFT_MAX {
+        return Err(format!("The message is at most {DRAFT_MAX} characters. Shorten it, or put the detail in a file and add --file <path>."));
+    }
+    let mut files = Vec::new();
+    for given in a.all("file") {
+        let path = full_path(&ctx.cwd, given)?;
+        if !crate::record_view::file_exists(&path.to_string_lossy()) || !path.is_file() {
+            return Err(format!("{given:?} is not a file on this computer."));
+        }
+        files.push(named(&path));
+    }
+    let files_by = a.flag("files-by").map(|v| v.trim().to_lowercase()).unwrap_or_else(|| "owner".to_string());
+    if !matches!(files_by.as_str(), "owner" | "session") {
+        return Err("--files-by is owner or session.".to_string());
+    }
+    let one_line = |name: &str| a.flag(name).map(str::trim).filter(|v| !v.is_empty()).map(String::from);
+    let info = store::DraftInfo { via, to, place: one_line("where"), subject: one_line("subject"), files, files_by, about: one_line("about"), stage: "review".to_string() };
+    let session = own_session(ctx, &rec)?;
+    let e = store::add_entry_with(
+        ctx.conn,
+        &NewEntry { task_id: &rec.task.id, kind: EntryKind::Draft, body: &body, why: None, replaces: None, source_id: None, answer_to: None, session_id: session.as_deref() },
+        Some(&json!({"draft": info})),
+    )?;
+    store::index_draft(ctx.conn, &e)?;
+    Ok(Reply::new("Sent to the owner to approve. Do not send it yet: you are told what they decide; then run `unpack wait --timeout 1`.", json!({"entry": e})))
 }
 
 /// The steps of `unpack guide`, from `--step`, `--cmd` and `--link` in the order given.
@@ -1001,13 +1163,19 @@ fn cmd_inbox(ctx: &Ctx) -> Result<Reply, String> {
     let questions = store::open_questions(ctx.conn, None)?;
     let results: Vec<Entry> = store::peek_undelivered(ctx.conn, Side::Desk, &[])?.into_iter().filter(|e| matches!(e.kind, EntryKind::Result | EntryKind::Guide)).collect();
     let stuck: Vec<String> = session_states(ctx).into_iter().filter(|(_, state)| *state == "blocked").map(|(task, _)| task).collect();
-    if questions.is_empty() && results.is_empty() && stuck.is_empty() {
-        return Ok(Reply::new("Nothing is waiting for you.", json!({"questions": [], "results": [], "stuck": []})));
+    let drafts = store::open_drafts(ctx.conn, None)?;
+    if questions.is_empty() && drafts.is_empty() && results.is_empty() && stuck.is_empty() {
+        return Ok(Reply::new("Nothing is waiting for you.", json!({"questions": [], "drafts": [], "results": [], "stuck": []})));
     }
     let mut lines = Vec::new();
     for q in &questions {
         let rec = store::resolve_task(ctx.conn, &q.task_id)?;
         lines.push(format!("Question  {}  ({})\n{}    answer with: unpack answer {} \"<answer>\"", label(&rec), short(&q.id), question_lines(q), short(&q.id)));
+    }
+    for d in &drafts {
+        let rec = store::resolve_task(ctx.conn, &d.task_id)?;
+        let step = if d.draft.as_ref().is_some_and(|x| x.stage == "attach") { "sent; the files are still to be attached" } else { "approve it in the Unpack app" };
+        lines.push(format!("Draft     {}  ({})\n    {}\n    ({step})", label(&rec), rec.slug, draft_line(d)));
     }
     for r in &results {
         let rec = store::resolve_task(ctx.conn, &r.task_id)?;
@@ -1018,7 +1186,7 @@ fn cmd_inbox(ctx: &Ctx) -> Result<Reply, String> {
         let rec = store::resolve_task(ctx.conn, task)?;
         lines.push(format!("Stuck     {}  ({})\n    The session is waiting for you in its terminal.", label(&rec), rec.slug));
     }
-    Ok(Reply::new(lines.join("\n"), json!({"questions": questions, "results": results, "stuck": stuck})))
+    Ok(Reply::new(lines.join("\n"), json!({"questions": questions, "drafts": drafts, "results": results, "stuck": stuck})))
 }
 
 /// A question as a front desk reads it: the question, its background, the choices and the one the session would pick.
@@ -1040,10 +1208,13 @@ fn describe(ctx: &Ctx, side: Side, e: &Entry) -> Result<String, String> {
     Ok(match (side, e.kind) {
         (Side::Task, EntryKind::Answer) => {
             let question = match &e.answer_to {
-                Some(id) => store::get_entry(ctx.conn, id)?.map(|q| q.body).unwrap_or_default(),
-                None => String::new(),
+                Some(id) => store::get_entry(ctx.conn, id)?,
+                None => None,
             };
-            format!("Answer to your question \"{question}\":\n  {}", e.body)
+            match question.as_ref().and_then(|q| q.draft.as_ref()) {
+                Some(d) => format!("The owner's decision on your draft ({} to {}):\n  {}", d.via, d.to.join(", "), e.body),
+                None => format!("Answer to your question \"{}\":\n  {}", question.map(|q| q.body).unwrap_or_default(), e.body),
+            }
         }
         (Side::Task, _) => {
             let mut text = format!("New from the front desk:\n  {}", e.body);
@@ -1056,6 +1227,7 @@ fn describe(ctx: &Ctx, side: Side, e: &Entry) -> Result<String, String> {
             let rec = store::resolve_task(ctx.conn, &e.task_id)?;
             match kind {
                 EntryKind::Question => format!("{} ({}) has a question [{}]:\n{}", label(&rec), rec.slug, short(&e.id), question_lines(e).trim_end()),
+                EntryKind::Draft => format!("{} ({}) has a draft for the owner to approve in the Unpack app: {}", label(&rec), rec.slug, draft_line(e)),
                 EntryKind::Guide => {
                     let steps: Vec<String> = e.steps.iter().enumerate().map(|(i, s)| format!("  {}. {}{}", i + 1, s.text, s.cmd.as_ref().map(|c| format!("\n     {c}")).unwrap_or_default())).collect();
                     format!("{} ({}) has steps for the owner: {}\n{}", label(&rec), rec.slug, e.body, steps.join("\n"))
@@ -1149,7 +1321,7 @@ fn cmd_recall(ctx: &Ctx, a: &Args) -> Result<Reply, String> {
 // ---- sessions ----
 
 /// Hands what was just written to the task's session and says, in words, what happened.
-fn hand_over(ctx: &Ctx, rec: &TaskRecord) -> String {
+pub(crate) fn hand_over(ctx: &Ctx, rec: &TaskRecord) -> String {
     match session::deliver(ctx.conn, ctx.herdr, rec, &ctx.data_dir, chrono::Utc::now()) {
         Ok(how) => format!("Session: {how}."),
         Err(e) => format!("Not handed over yet ({e}); it is in the record and the session gets it when it opens."),
@@ -1167,6 +1339,48 @@ fn cmd_suggest(ctx: &Ctx, a: &Args) -> Result<Reply, String> {
     let body = a.pos[1..].join(" ");
     let id = crate::record::offers::suggest(ctx.conn, a.flag("space").unwrap_or(""), title, &body, a.flag("source"), ctx.desk_env.as_deref())?;
     Ok(Reply::new("Suggested. The owner decides whether to add it; nothing is added until then.", json!({"id": id})))
+}
+
+/// `listen suggest` offers to watch for messages (the app asks the owner); `listen list` shows what there is.
+fn cmd_listen(ctx: &Ctx, a: &Args) -> Result<Reply, String> {
+    use crate::record::{listeners, schedules};
+    match a.pos.get(1).map(String::as_str) {
+        Some("suggest") => {
+            let source = a.flag("source").ok_or("Say where to look: --source teams|email.")?.trim().to_lowercase();
+            let all = |name: &str| a.all(name).into_iter().map(String::from).collect();
+            let draft = listeners::ListenerDraft {
+                id: None,
+                title: a.flag("title").ok_or("Give the name: --title <short name>.")?.to_string(),
+                source,
+                desk_id: ctx.desk_env.clone(),
+                people: all("person"),
+                words: all("word"),
+                note: a.pos.get(2..).unwrap_or(&[]).join(" "),
+                base_minutes: a.flag("every").map(schedules::parse_every).transpose()?.unwrap_or(listeners::DEFAULT_MINUTES),
+                config: Default::default(),
+                on: false,
+            };
+            let id = listeners::suggest(ctx.conn, &draft, chrono::Utc::now())?;
+            Ok(Reply::new("Suggested. The owner decides whether to switch it on; nothing is watched until then.", json!({"id": id})))
+        }
+        Some("list") => {
+            let all = listeners::list(ctx.conn)?;
+            let text = if all.is_empty() {
+                "No message watches.".to_string()
+            } else {
+                all.iter()
+                    .map(|l| {
+                        let only: Vec<&str> = l.people.iter().chain(&l.words).map(String::as_str).collect();
+                        let only = if only.is_empty() { "everything".to_string() } else { only.join(", ") };
+                        format!("{} ({}): {}, {only}", l.title, l.state, l.source)
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            Ok(Reply::new(text, json!({"listeners": all})))
+        }
+        _ => Err(verb_help(Some("listen"))),
+    }
 }
 
 /// `schedule suggest` offers something to happen regularly (the app asks the owner); `schedule list` shows what there is.

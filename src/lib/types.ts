@@ -203,6 +203,8 @@ export interface Home {
   archived: number;
   /** Schedules a front desk offered that wait for a yes. */
   schedule_suggestions: Schedule[];
+  /** Message watches that wait for a yes. */
+  listener_suggestions: Listener[];
 }
 
 export interface Suggestion {
@@ -227,9 +229,47 @@ export interface GuideStep {
   done: boolean;
 }
 
+export type DraftAction = "send" | "self" | "change" | "skip" | "attached";
+
+export interface DraftFile {
+  path: string;
+  name: string;
+  exists: boolean;
+}
+
+/** A message a session wrote for the owner to approve before it is sent. The message itself is the entry's body. */
+export interface DraftInfo {
+  via: string;
+  to: string[];
+  where: string | null;
+  subject: string | null;
+  files: DraftFile[];
+  files_by: "owner" | "session";
+  about: string | null;
+  stage: "review" | "attach" | "done";
+}
+
+export interface ReportInfo {
+  outcome: "done" | "partly" | "blocked" | null;
+  did: string[];
+  check: string[];
+  links: { title: string; url: string }[];
+  files: DraftFile[];
+}
+
+/** A question (or draft) explained for someone who has forgotten the task. */
+export interface Explanation {
+  about: string;
+  question: string;
+  why_now: string;
+  options: { name: string; happens: string; good: string; bad: string }[];
+  suggestion: string;
+  words: { word: string; meaning: string }[];
+}
+
 export interface NeedsYou {
   /** "session": the task's session waits in its terminal; entry_id is then "session:<task id>". */
-  kind: "question" | "result" | "guide" | "session";
+  kind: "question" | "result" | "guide" | "session" | "draft";
   /** Questions: the background needed to answer, and the answer the session would pick. */
   context: string | null;
   recommend: string | null;
@@ -244,6 +284,10 @@ export interface NeedsYou {
   /** Answer buttons for a question; [] when none. */
   options: string[];
   created_at: string;
+  draft?: DraftInfo | null;
+  report?: ReportInfo | null;
+  /** An explanation is already stored. */
+  explained: boolean;
 }
 
 export interface HomeSpace {
@@ -272,6 +316,10 @@ export interface HomeTask {
   last_result: string | null;
   steps_done: number;
   steps_total: number;
+  /** A session is wanted and none is live yet. */
+  starting: boolean;
+  /** Why the last try to start one failed. */
+  start_error: string | null;
 }
 
 export interface RecordSource {
@@ -301,6 +349,9 @@ export interface RecordEntry {
   /** Guides; [] otherwise. */
   steps: GuideStep[];
   created_at: string;
+  draft?: DraftInfo | null;
+  report?: ReportInfo | null;
+  explain?: Explanation | null;
 }
 
 export interface RecordFile {
@@ -352,6 +403,10 @@ export interface TaskPage {
   blocked: boolean;
   /** 1-3 short lines for Simple: the latest result, else the latest progress, newest first. */
   summary: string[];
+  /** The draft that waits for the owner (to review, or to attach its files). */
+  draft: RecordEntry | null;
+  starting: boolean;
+  start_error: string | null;
 }
 
 export interface OverviewTask {
@@ -364,6 +419,8 @@ export interface OverviewTask {
   stands: string | null;
   last_worked_at: string;
   created_at: string;
+  starting: boolean;
+  start_error: string | null;
 }
 
 export type SessionReply = "yes" | "no" | "type" | "focus";
@@ -432,27 +489,38 @@ export type DeskBlock =
 export type DeskStatus = "starting" | "working" | "idle" | "stopped" | "error";
 export type PermissionDecision = "allow" | "always" | "deny";
 
+export type EntryKindUi = "question" | "report" | "guide" | "draft";
+
 export interface UpdateBody {
   task_id: string;
   slug: string;
   space: string;
   title: string;
   entry_id: string;
-  entry_kind: "question" | "report" | "guide";
+  entry_kind: EntryKindUi;
   body: string;
   /** Answer buttons; missing on older events. */
   options?: string[];
   context?: string | null;
   recommend?: string | null;
   steps?: GuideStep[];
+  draft?: DraftInfo | null;
+  report?: ReportInfo | null;
+}
+
+/** One page of a front desk's stored events, oldest first. */
+export interface DeskPage {
+  events: DeskEvent[];
+  /** There are older ones. */
+  more: boolean;
 }
 
 /** One event from a front desk. `seq` is the stored row id, or 0 for `delta` and `status`. */
 export type DeskEvent = { desk_id: string; seq: number; created_at: string } & (
-  | { kind: "user"; body: { text: string; /** The title of the schedule that sent it. */ scheduled?: string } }
+  | { kind: "user"; body: { text: string; /** The title of the schedule that sent it. */ scheduled?: string; /** A message watch sent it; `scheduled` is its title. */ listener?: boolean } }
   | { kind: "delta"; body: { text: string } }
   | { kind: "assistant"; body: { content: DeskBlock[] } }
-  | { kind: "tool_result"; body: { tool_use_id: string; text: string; is_error: boolean } }
+  | { kind: "tool_result"; body: { tool_use_id: string; text: string; is_error: boolean; /** The text was shortened; `deskEventFull` has it all. */ cut?: boolean } }
   | { kind: "result"; body: { is_error: boolean; text?: string; duration_ms: number } }
   | { kind: "status"; body: { state: DeskStatus; message?: string } }
   | { kind: "update"; body: UpdateBody }
@@ -463,7 +531,7 @@ export type DeskEventKind = DeskEvent["kind"];
 
 // ---------- search and achievements ----------
 
-export type SearchKind = "task" | "ask" | "decision" | "finding" | "progress" | "result" | "question" | "answer" | "checkpoint" | "file" | "source";
+export type SearchKind = "task" | "ask" | "decision" | "finding" | "progress" | "result" | "question" | "answer" | "checkpoint" | "file" | "source" | "draft";
 
 export interface SearchHit {
   kind: SearchKind;
@@ -611,6 +679,48 @@ export interface TerminalCheck {
 }
 
 // ---------- schedules ----------
+
+export type ListenerSource = "teams" | "email" | "connector" | "command";
+
+/** A message watch: a front desk is woken only when something new arrives. */
+export interface Listener {
+  id: string;
+  title: string;
+  source: ListenerSource;
+  state: "on" | "off" | "suggested";
+  desk_id: string | null;
+  desk_name: string | null;
+  people: string[];
+  words: string[];
+  note: string;
+  /** 5 by default, 2 to 240. */
+  base_minutes: number;
+  config: { tools?: string[]; name?: string; command?: string; /** "08:00-18:00" */ hours?: string };
+  last_check_at: string | null;
+  last_news_at: string | null;
+  next_check_at: string | null;
+  /** Plain words; null = fine. */
+  last_status: string | null;
+  wakes: number;
+  model_checks: number;
+  /** A free signal works for it on this computer right now. */
+  free: boolean;
+  /** Items kept because the desk is busy. */
+  waiting: number;
+}
+
+export interface ListenerDraft {
+  id: string | null;
+  title: string;
+  source: ListenerSource;
+  desk_id: string | null;
+  people: string[];
+  words: string[];
+  note: string;
+  base_minutes: number;
+  config: Listener["config"];
+  on: boolean;
+}
 
 export interface Schedule {
   id: string;

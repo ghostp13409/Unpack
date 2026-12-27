@@ -22,6 +22,8 @@ pub enum ApplyError {
     CaptureMissing,
     #[error("this capture was already applied")]
     AlreadyApplied,
+    #[error("{0}")]
+    Record(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -201,6 +203,14 @@ pub fn apply_proposal(
         changes.push(c);
     }
 
+    // Each new top-level task that is still open asks for its session.
+    for c in changes.iter().filter(|c| c.kind == ChangeKind::Create) {
+        let Some(id) = &c.task_id else { continue };
+        if get_task(&tx, id)?.is_some_and(|t| t.parent_id.is_none() && matches!(t.status, Status::Todo | Status::InProgress)) {
+            crate::record::store::want_start(&tx, id).map_err(ApplyError::Record)?;
+        }
+    }
+
     let status = if changes.is_empty() { CaptureStatus::Discarded } else { CaptureStatus::Applied };
     set_status(&tx, capture_id, status)?;
     tx.commit()?;
@@ -320,6 +330,10 @@ mod tests {
         let cap = insert_capture(&conn, "m").unwrap();
         let p = proposal(vec![create_op(0, "t1", "Parent", None), create_op(1, "t2", "Child", Some("t1"))]);
         let changes = apply_proposal(&conn, &cap.id, &p, &[0, 1]).unwrap();
+        let wanted: (i64, i64) = conn
+            .query_row("SELECT count(*), count(parent_id) FROM tasks WHERE start_wanted IS NOT NULL", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert!(wanted.0 > 0 && wanted.1 == 0, "a new top-level task asks for its session, a sub-task does not: {wanted:?}");
         assert_eq!(changes.len(), 2);
         let tasks = list_tasks(&conn, false).unwrap();
         let parent = tasks.iter().find(|t| t.title == "Parent").unwrap();

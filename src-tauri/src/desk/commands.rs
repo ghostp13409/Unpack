@@ -13,7 +13,6 @@ use crate::record::herdr_tui::pick_herdr;
 use rusqlite::Connection;
 use serde::Serialize;
 use std::collections::HashMap;
-use std::path::Path;
 use tauri::{AppHandle, State};
 
 type CmdResult<T> = Result<T, String>;
@@ -89,7 +88,7 @@ pub fn launch_plan(conn: &Connection, desk: &DeskRow) -> Result<Plan, String> {
     let me = std::env::current_exe().map_err(|e| format!("Could not find this program: {e}"))?;
     let s = desk_settings(conn, &desk.account);
     let data_dir = non_empty_env("UNPACK_DATA_DIR");
-    let bin = non_empty_env("LOCALAPPDATA").map(|base| Path::new(&base).join("Unpack").join("bin"));
+    let bin = crate::folders::command_dir();
     let cwd = crate::folders::desk_folder(conn)?;
     Ok(Plan {
         exe,
@@ -136,9 +135,23 @@ pub fn desk_seen(state: State<'_, AppState>, id: String) -> CmdResult<()> {
     store::mark_seen(&*lock_db(&state.db)?, &id)
 }
 
+/// One page of a chat, and whether there are older lines.
+#[derive(Debug, Serialize)]
+pub struct History {
+    pub events: Vec<DeskEvent>,
+    pub more: bool,
+}
+
 #[tauri::command]
-pub fn desk_history(state: State<'_, AppState>, id: String) -> CmdResult<Vec<DeskEvent>> {
-    store::history(&*lock_db(&state.db)?, &id)
+pub fn desk_history(state: State<'_, AppState>, id: String, before: Option<i64>, limit: Option<u32>) -> CmdResult<History> {
+    let (events, more) = store::history_page(&*lock_db(&state.db)?, &id, before, limit)?;
+    Ok(History { events: events.iter().map(|e| store::for_screen(e).into_owned()).collect(), more })
+}
+
+/// A line in full, for a tool line the owner opens.
+#[tauri::command]
+pub fn desk_event_full(state: State<'_, AppState>, seq: i64) -> CmdResult<DeskEvent> {
+    store::event(&*lock_db(&state.db)?, seq)
 }
 
 /// What a send says when the desk is in the middle of a turn.
@@ -146,12 +159,13 @@ pub const STILL_ANSWERING: &str = "The front desk is still answering. Stop it or
 
 #[tauri::command]
 pub async fn desk_send(app: AppHandle, state: State<'_, AppState>, host: State<'_, DeskHost>, id: String, text: String) -> CmdResult<()> {
-    send_turn(&app, &state, &host, &id, &text, None).await
+    send_turn(&app, &state, &host, &id, &text, None, false).await
 }
 
 /// One owner turn to a desk: the path a typed message takes, and a schedule too (`scheduled` is its title, kept on the turn).
 /// The database is locked only for the short steps, never while the desk's process starts.
-pub async fn send_turn(app: &AppHandle, state: &AppState, host: &DeskHost, id: &str, text: &str, scheduled: Option<&str>) -> CmdResult<()> {
+/// `listener`: the turn comes from a message watch, not a schedule.
+pub async fn send_turn(app: &AppHandle, state: &AppState, host: &DeskHost, id: &str, text: &str, scheduled: Option<&str>, listener: bool) -> CmdResult<()> {
     if text.trim().is_empty() {
         return Err("Write something first.".to_string());
     }
@@ -167,7 +181,7 @@ pub async fn send_turn(app: &AppHandle, state: &AppState, host: &DeskHost, id: &
         if let (Err(e), false) = (&plan, host.has_process(id)) {
             return Err(e.clone());
         }
-        let (user_event, updates) = store::begin_turn(&conn, id, text, scheduled)?;
+        let (user_event, updates) = store::begin_turn(&conn, id, text, scheduled, listener)?;
         (plan, user_line(&turn_text(&updates, text)), user_event)
     };
     emit_event(app, &user_event);

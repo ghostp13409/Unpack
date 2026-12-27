@@ -122,8 +122,8 @@ impl DeskHost {
             };
             #[cfg(not(windows))]
             let mut kill = {
-                let mut kill = std::process::Command::new("kill");
-                kill.arg(pid.to_string());
+                let mut kill = std::process::Command::new("/bin/kill");
+                kill.args(["-KILL", "--", &format!("-{pid}")]); // the minus means the whole group
                 kill
             };
             let _ = kill.stdout(Stdio::null()).stderr(Stdio::null()).status();
@@ -157,6 +157,9 @@ impl DeskHost {
     fn start(&self, app: &AppHandle, db_path: &std::path::Path, desk_id: &str, plan: &Plan) -> Result<Arc<Proc>, String> {
         let mut cmd = claude_code::command(&plan.exe);
         cmd.args(&plan.args).envs(plan.env.iter().cloned()).current_dir(&plan.cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        // Its own process group, so that closing the app can end it together with whatever it started.
+        #[cfg(unix)]
+        cmd.process_group(0);
         let mut child = cmd.spawn().map_err(|e| format!("Could not start Claude Code: {e}"))?;
         let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
         let (Some(stdin), Some(stdout), Some(stderr)) = (stdin, stdout, stderr) else { return Err("Could not talk to Claude Code.".to_string()) };

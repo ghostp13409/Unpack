@@ -1,20 +1,23 @@
 import { ChevronLeft, Pause, Play, Search, ArchiveRestore, Archive } from "lucide-react";
 import { useEffect, useMemo } from "react";
 import { Button } from "../components/Button";
-import { filterOverview, LIFE_LABEL, lifeChip, overviewCounts, whenTiny } from "../lib/record";
-import type { Life, OverviewTask } from "../lib/types";
+import { StartLine } from "../components/StartLine";
+import { canStart, filterOverview, LIFE_LABEL, lifeChip, overviewCounts, whenTiny } from "../lib/record";
+import type { HomeTask, Life, OverviewTask } from "../lib/types";
 import { useRecord } from "../store/useRecord";
 import { useStore } from "../store/useStore";
 
 const CHIPS: Life[] = ["active", "waiting", "on_hold", "done", "abandoned", "dropped"];
 
-function Row({ row }: { row: OverviewTask }) {
+function Row({ row, task }: { row: OverviewTask; task: HomeTask | undefined }) {
   const openTask = useRecord((s) => s.openTask);
   const archive = useRecord((s) => s.archive);
   const hold = useRecord((s) => s.hold);
-  const chip = lifeChip(row.life);
+  const chip = row.starting && !row.start_error && row.life !== "waiting" ? { label: "Starting", tone: "run" } : lifeChip(row.life);
   const ended = row.life === "done" || row.life === "dropped";
-  return (
+  // This list knows only a task's life; Home knows whether it was ever started.
+  const startable = !ended && (row.start_error !== null || (task !== undefined && canStart(task)));
+  const line = (
     <div className={`ov-row ${row.archived ? "archived" : ""}`}>
       <button className="ov-main" onClick={() => openTask(row.id)}>
         <span className="ov-title">{row.title}</span>
@@ -40,6 +43,13 @@ function Row({ row }: { row: OverviewTask }) {
       </span>
     </div>
   );
+  if (!startable) return line;
+  return (
+    <div className="ov-startable">
+      {line}
+      <StartLine taskId={row.id} title={row.title} error={row.start_error} />
+    </div>
+  );
 }
 
 /** Every task, with filters: the page behind the "All work" line on Home. */
@@ -54,6 +64,8 @@ export function OverviewView() {
   const loadOverview = useRecord((s) => s.loadOverview);
   const archivedCount = useRecord((s) => s.home?.archived ?? 0);
   const setView = useStore((s) => s.setView);
+  const spaces = useRecord((s) => s.home?.spaces);
+  const tasks = useMemo(() => new Map((spaces ?? []).flatMap((s) => s.tasks).map((t) => [t.id, t])), [spaces]);
 
   useEffect(() => {
     void loadOverview();
@@ -95,7 +107,7 @@ export function OverviewView() {
         {overview && rows.length === 0 && <div className="home-note">{query || life ? "No tasks match." : "No tasks yet."}</div>}
         <div className="ov-list">
           {rows.map((r) => (
-            <Row key={r.id} row={r} />
+            <Row key={r.id} row={r} task={tasks.get(r.id)} />
           ))}
         </div>
       </div>

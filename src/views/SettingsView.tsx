@@ -4,6 +4,7 @@ import { Button } from "../components/Button";
 import * as api from "../lib/api";
 import type { Settings } from "../lib/types";
 import { hasLoginChoice } from "../lib/profile";
+import { isMac } from "../lib/platform";
 import { useProfile } from "../store/useProfile";
 import { useStore } from "../store/useStore";
 import { EditorSection, FoldersSection, HowIWorkSection, ImportSection, LoginsSection, SessionsSection, WelcomeAgainSection } from "./ProfileSettings";
@@ -188,7 +189,7 @@ export function SettingsView() {
                     </Button>
                   </div>
                 )}
-                <div className="hint">Stored in Windows Credential Manager, never in the database.</div>
+                <div className="hint">Stored in {isMac ? "the Mac Keychain" : "Windows Credential Manager"}, never in the database.</div>
               </>
             )}
             {testResult && (
@@ -269,7 +270,7 @@ export function SettingsView() {
               checked={draft.animations}
               onChange={(e) => save({ ...draft, animations: e.target.checked })}
             />
-            <div className="hint">Confetti and balloons. Also off when Windows' reduce-motion setting is on.</div>
+            <div className="hint">Confetti and balloons. Also off when {isMac ? "the Mac's" : "Windows'"} reduce-motion setting is on.</div>
           </div>
         </section>
 
@@ -278,7 +279,13 @@ export function SettingsView() {
           <div className="settings-grid">
             <label>Open at sign-in</label>
             <div className="small muted">
-              Press Win+R, type <code>shell:startup</code>, and paste a shortcut to Unpack into that folder.
+              {isMac ? (
+                "Open System Settings, General, Login Items, press + and choose Unpack."
+              ) : (
+                <>
+                  Press Win+R, type <code>shell:startup</code>, and paste a shortcut to Unpack into that folder.
+                </>
+              )}
             </div>
           </div>
         </section>

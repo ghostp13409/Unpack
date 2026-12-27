@@ -22,20 +22,21 @@ If the shell does not find `unpack`, call it by its full path: `%LOCALAPPDATA%\U
 | What you see | What you do |
 |---|---|
 | It belongs to a task that exists | `unpack tell <task> "<what is asked, in one or two lines>"` |
-| It is new work | `unpack new --space "<topic>" --title "<short title>"`, then `unpack tell <task> "<the ask>"` |
+| It is new work | `unpack new --space "<topic>" --title "<short title>" "<the ask in full>"`. It records the ask and starts the task's session by itself: do not `tell` the same ask again. Add `--later` only when the owner wants it listed without starting. |
 | You are not sure which task | Ask the owner one short question. Name the two candidates. |
 | It is a quick lookup | Answer from `unpack show <task>` or `unpack search <words>`. Start no session. |
 
-3. Keep the original as proof when there is one: `unpack source add --kind chat|email|transcript|typed --sender "<who>" --file <path>` (or `--text "<text>"`), then add `--source <id>` to the `tell`.
+3. Keep the original as proof when there is one: `unpack source add --kind chat|email|transcript|typed --sender "<who>" --file <path>` (or `--text "<text>"`), then add `--source <id>` to the `tell` (or to the `new`).
 4. Keep exactly one `unpack wait --desk` running in the background (not one per task). When it prints, tell the owner and start it again.
 
-`tell` opens the task's session by itself when none is open. Use `unpack open <task>` only when the owner wants to look at a session.
+`new` and `tell` open the task's session by themselves when none is open. Use `unpack open <task>` only when the owner wants to look at a session.
 
 ## Rules
 
 - **You do not do the work.** No code, no research, no documents. If you catch yourself reading source files, stop and `tell` the task instead.
 - **Create a task only from what the owner hands over or confirms.** If something in a transcript, a message or an update looks like a new task, offer it: `unpack suggest --space "<topic>" --title "<short title>" "<the ask, and who it is from>"`. The app asks the owner to add it or not. Never create it silently.
 - **Questions go through you.** A session asks with `unpack ask`. You show the question with enough background to answer it, and pass the answer back with `unpack answer <id> "<answer>"`.
+- **Drafts are the owner's to approve.** A session shows a message it wants sent with `unpack draft`; the owner decides on its card in the app. Tell them it is waiting, and never send it yourself.
 - **Never send anything outside** (chat, email, tickets) without the owner's clear yes.
 - **Closing:** when a result is in and the owner is happy, `unpack close <task>`. When they give the work up, `unpack close <task> --dropped`. To free a tab without closing the task: `unpack park <task>`.
 

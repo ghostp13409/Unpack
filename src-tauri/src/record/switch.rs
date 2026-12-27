@@ -3,6 +3,7 @@
 //! another login; the answers are pressed here, and every press is checked first. Nothing is typed into the conversation.
 
 use super::herdr::Herdr;
+use super::shell::{export, sh_quote, CLOSED_MARK, PRINT_CLOSED};
 use super::store::{self, SessionRow, TaskRecord};
 use super::{cfg_get, cfg_set, session};
 use chrono::{DateTime, Utc};
@@ -46,16 +47,29 @@ const TO_ANOTHER_ACCOUNT: &str = "belongs to another account";
 const COPIED: &str = "Copied to";
 const COPY_CONFIRM: &str = "Copy this session to";
 
-/// True when the last line of the screen is a PowerShell prompt waiting for a command (`PS C:\work>`).
-pub fn at_prompt(screen: &str) -> bool {
-    screen.lines().rev().map(str::trim).find(|l| !l.is_empty()).is_some_and(|l| l.starts_with("PS ") && l.ends_with('>'))
+/// Lines a shell may print under the mark that Claude Code closed: its greeting and a prompt of a few lines.
+const UNDER_MARK: usize = 4;
+
+/// True when the screen shows a shell waiting for a command. PowerShell: `PS C:\work>` on the last line.
+/// zsh or bash (`posix`): the mark our launch prints near the end, else a last line ending as the standard prompts do.
+/// The space before the sign matters: a status line such as "12%" must never pass, or the command would be typed into Claude.
+pub fn at_prompt(screen: &str, posix: bool) -> bool {
+    let mut lines = screen.lines().rev().map(str::trim).filter(|l| !l.is_empty());
+    if !posix {
+        return lines.next().is_some_and(|l| l.starts_with("PS ") && l.ends_with('>'));
+    }
+    let lines: Vec<&str> = lines.take(UNDER_MARK).collect();
+    let Some(last) = lines.first() else { return false };
+    lines.iter().any(|l| l.starts_with(CLOSED_MARK)) || [" %", " $", " #"].iter().any(|end| last.ends_with(end)) || (last.starts_with("bash-") && last.ends_with('$'))
 }
 
 /// The lines printed since the typed command (the last prompt line that starts with `head`), the last `n` of them.
 /// When that line has scrolled away, the whole screen.
-fn after_command(screen: &str, head: &str, n: usize) -> Vec<String> {
+fn after_command(screen: &str, head: &str, n: usize, posix: bool) -> Vec<String> {
     let lines: Vec<&str> = screen.lines().filter(|l| !l.trim().is_empty()).collect();
-    let start = lines.iter().rposition(|l| l.find("> ").is_some_and(|i| l[i + 2..].starts_with(head))).map_or(0, |i| i + 1);
+    // A zsh or bash prompt can end with anything, so there the typed text is looked for anywhere in the line.
+    let typed = |l: &str| if posix { l.contains(head) } else { l.find("> ").is_some_and(|i| l[i + 2..].starts_with(head)) };
+    let start = lines.iter().rposition(|l| typed(l)).map_or(0, |i| i + 1);
     let rest = &lines[start..];
     rest[rest.len().saturating_sub(n)..].iter().map(|l| l.to_string()).collect()
 }
@@ -93,25 +107,30 @@ fn plain_name(account: &str) -> String {
 /// The line typed into the shell: the same parts the launch script has (the login's command or its config folder,
 /// the task's settings file, the session's name, its helpers' model), carrying on `claude_id`.
 /// `UNPACK_TASK` and `UNPACK_RULES` are already set in that shell.
-pub fn resume_line(conn: &Connection, rec: &TaskRecord, data_dir: &Path, from: &str, to: &str, claude_id: &str) -> String {
+pub fn resume_line(conn: &Connection, rec: &TaskRecord, data_dir: &Path, from: &str, to: &str, claude_id: &str, posix: bool) -> String {
     let (command, config_dir) = session::login(conn, to);
     let (_, old_config_dir) = session::login(conn, from);
+    let quote = |v: &str| if posix { sh_quote(v) } else { session::ps_quote(v) };
+    let set = |name: &str, v: &str| if posix { export(name, v) } else { format!("$env:{name}={}; ", quote(v)) };
     let mut line = String::new();
     if let Some(model) = cfg_get(conn, "record.subagent_model") {
-        line.push_str(&format!("$env:CLAUDE_CODE_SUBAGENT_MODEL={}; ", session::ps_quote(model.trim())));
+        line.push_str(&set("CLAUDE_CODE_SUBAGENT_MODEL", model.trim()));
     }
     match (config_dir, old_config_dir) {
-        (Some(dir), _) => line.push_str(&format!("$env:CLAUDE_CONFIG_DIR={}; ", session::ps_quote(dir.trim()))),
+        (Some(dir), _) => line.push_str(&set("CLAUDE_CONFIG_DIR", dir.trim())),
         // The shell still has the old login's folder; the new login must not inherit it.
-        (None, Some(_)) => line.push_str("Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue; "),
+        (None, Some(_)) => line.push_str(if posix { "unset CLAUDE_CONFIG_DIR; " } else { "Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue; " }),
         (None, None) => {}
     }
     let settings = data_dir.join("task-settings.json");
     line.push_str(&format!(
         "{command} --settings {} -n {} --resume {claude_id}",
-        session::ps_quote(&settings.display().to_string()),
-        session::ps_quote(&session::session_name(rec)),
+        quote(&settings.display().to_string()),
+        quote(&session::session_name(rec)),
     ));
+    if posix {
+        line.push_str(&format!("; {PRINT_CLOSED}"));
+    }
     line
 }
 
@@ -166,7 +185,8 @@ pub fn switch_account_with(conn: &Connection, herdr: &dyn Herdr, data_dir: &Path
     herdr.keys(&terminal, &["/", "e", "x", "i", "t"])?;
     pace.pause(millis(800));
     herdr.keys(&terminal, &["enter"])?;
-    let exited = |limit: Duration| wait_until(pace, limit, EXIT_EVERY, || herdr.read(&terminal).map(|s| at_prompt(&s)));
+    let posix = !cfg!(windows);
+    let exited = |limit: Duration| wait_until(pace, limit, EXIT_EVERY, || herdr.read(&terminal).map(|s| at_prompt(&s, posix)));
     if !exited(EXIT_WAIT)? {
         herdr.keys(&terminal, &["ctrl+c"])?;
         pace.pause(millis(400));
@@ -175,13 +195,13 @@ pub fn switch_account_with(conn: &Connection, herdr: &dyn Herdr, data_dir: &Path
             return Err("Claude Code did not exit; left as it is.".to_string());
         }
     }
-    pace.pause(secs(2)); // let PowerShell draw its prompt
+    pace.pause(secs(2)); // let the shell draw its prompt
     hold_sweep(conn)?;
 
-    let line = resume_line(conn, &rec, data_dir, &from, to, &claude_id);
+    let line = resume_line(conn, &rec, data_dir, &from, to, &claude_id, posix);
     herdr.send(&terminal, &line).map_err(|e| format!("Could not type the resume command ({e}). Run it by hand: {line}"))?;
     let head: String = line.chars().take(16).collect();
-    let lines = |n: usize| herdr.read(&terminal).map(|s| after_command(&s, &head, n));
+    let lines = |n: usize| herdr.read(&terminal).map(|s| after_command(&s, &head, n, posix));
     // The first of the needles to show after the typed command.
     let watch = |needles: &[&str], limit: Duration| -> Result<Option<String>, String> {
         let mut found = None;

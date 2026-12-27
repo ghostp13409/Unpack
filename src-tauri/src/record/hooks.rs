@@ -90,7 +90,7 @@ pub fn stop_for(conn: &Connection, task_env: Option<&str>, stdin_json: &str, leg
         reasons.push(NUDGE);
     }
     // The turn ended asking the owner something in the terminal, and nothing reached the record.
-    if !legacy && unsaved && store::open_questions(conn, Some(&task.task.id))?.is_empty() && last_assistant_text(transcript).is_some_and(|t| asks_in_terminal(&t)) {
+    if !legacy && unsaved && store::waiting_for_owner(conn, Some(&task.task.id))?.is_empty() && last_assistant_text(transcript).is_some_and(|t| asks_in_terminal(&t)) {
         reasons.push(ASKED_IN_TERMINAL);
     }
     Ok((!reasons.is_empty()).then(|| json!({"decision": "block", "reason": reasons.join(" ")}).to_string()))

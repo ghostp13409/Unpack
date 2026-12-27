@@ -1,6 +1,7 @@
 import { Bell, Copy, Minus, Square, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { inTauri } from "../lib/api";
+import { isMac } from "../lib/platform";
 import { needsYouCount } from "../lib/record";
 import { useRecord } from "../store/useRecord";
 import { StatsChip } from "./StatsChip";
@@ -62,13 +63,19 @@ function DetailSwitch() {
 
 export function TitleBar() {
   const [maximized, setMaximized] = useState(false);
+  // On a Mac the system draws the window buttons on the left; full screen hides them.
+  const [fullscreen, setFullscreen] = useState(false);
 
   useEffect(() => {
     if (!inTauri) return;
     let unlisten: (() => void) | undefined;
     void win().then(async (w) => {
-      setMaximized(await w.isMaximized());
-      unlisten = await w.onResized(async () => setMaximized(await w.isMaximized()));
+      const read = async () => {
+        if (isMac) setFullscreen(await w.isFullscreen());
+        else setMaximized(await w.isMaximized());
+      };
+      await read();
+      unlisten = await w.onResized(read);
     });
     return () => unlisten?.();
   }, []);
@@ -79,7 +86,7 @@ export function TitleBar() {
   };
 
   return (
-    <header className="titlebar" data-tauri-drag-region>
+    <header className={`titlebar ${isMac && !fullscreen ? "mac" : ""}`} data-tauri-drag-region>
       <span className="tb-brand" data-tauri-drag-region>
         <img src="/icon-32.png" alt="" width={16} height={16} draggable={false} />
         Unpack
@@ -88,17 +95,19 @@ export function TitleBar() {
       <NeedsYouButton />
       <DetailSwitch />
       <StatsChip />
-      <div className="tb-controls">
-        <button className="tb-btn" onClick={act((w) => w.minimize())} aria-label="Minimize" title="Minimize">
-          <Minus size={14} />
-        </button>
-        <button className="tb-btn" onClick={act((w) => w.toggleMaximize())} aria-label={maximized ? "Restore" : "Maximize"} title={maximized ? "Restore" : "Maximize"}>
-          {maximized ? <Copy size={12} /> : <Square size={12} />}
-        </button>
-        <button className="tb-btn tb-close" onClick={act((w) => w.close())} aria-label="Close" title="Close">
-          <X size={15} />
-        </button>
-      </div>
+      {!isMac && (
+        <div className="tb-controls">
+          <button className="tb-btn" onClick={act((w) => w.minimize())} aria-label="Minimize" title="Minimize">
+            <Minus size={14} />
+          </button>
+          <button className="tb-btn" onClick={act((w) => w.toggleMaximize())} aria-label={maximized ? "Restore" : "Maximize"} title={maximized ? "Restore" : "Maximize"}>
+            {maximized ? <Copy size={12} /> : <Square size={12} />}
+          </button>
+          <button className="tb-btn tb-close" onClick={act((w) => w.close())} aria-label="Close" title="Close">
+            <X size={15} />
+          </button>
+        </div>
+      )}
     </header>
   );
 }

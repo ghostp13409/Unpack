@@ -28,6 +28,12 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Before any thread starts: everything this program starts (claude, node tools, git, Herdr) inherits it.
+    #[cfg(unix)]
+    if let Some(path) = folders::with_tool_folders(std::env::var_os("PATH").as_deref(), std::env::var_os("HOME").as_deref().map(std::path::Path::new)) {
+        // SAFETY: nothing else is running yet, so nothing reads the environment while it changes.
+        unsafe { std::env::set_var("PATH", path) };
+    }
     let context = tauri::generate_context!();
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--mcp") {
@@ -67,6 +73,7 @@ pub fn run() {
             let status = Mutex::new(settings::load_status(&conn));
             app.manage(AppState { db: Mutex::new(conn), data_dir: data_dir.clone(), status });
             app.manage(desk::host::DeskHost::default());
+            app.manage(desk::listen::Handle::default());
             desk::poll::spawn(app.handle().clone(), data_dir);
             Ok(())
         })
@@ -97,6 +104,8 @@ pub fn run() {
             record_view::cmd::record_task,
             record_view::cmd::record_answer,
             record_view::cmd::record_seen,
+            record_view::cmd::draft_decide,
+            record_view::cmd::question_explain,
             record_view::cmd::needs_dismiss,
             record_view::cmd::record_session,
             record_view::cmd::record_search,
@@ -121,12 +130,18 @@ pub fn run() {
             desk::commands::desk_rename,
             desk::commands::desk_close,
             desk::commands::desk_history,
+            desk::commands::desk_event_full,
             desk::commands::desk_send,
             desk::commands::desk_stop,
             desk::commands::desk_set_account,
             desk::commands::desk_permission,
             desk::commands::desk_seen,
             desk::commands::desk_terminal,
+            desk::listen::listener_list,
+            desk::listen::listener_save,
+            desk::listen::listener_delete,
+            desk::listen::listener_decide,
+            desk::listen::listener_check,
             desk::schedules::schedule_list,
             desk::schedules::schedule_save,
             desk::schedules::schedule_delete,

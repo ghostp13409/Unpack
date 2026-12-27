@@ -39,7 +39,14 @@ fn decode(encoded: &str) -> String {
 
 /// The script inside a recorded `new_space` / `new_tab` call.
 fn script_of(call: &str) -> String {
-    decode(call.rsplit(' ').next().unwrap())
+    if cfg!(windows) {
+        return decode(call.rsplit(' ').next().unwrap());
+    }
+    use base64::Engine;
+    let encoded = call.split("printf %s ").nth(1).and_then(|r| r.split(' ').next()).expect("an encoded script");
+    let script = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(encoded).unwrap()).unwrap();
+    // What follows Claude Code (the mark, then the shell that stays) is the same for every session.
+    script.split(&format!("; {PRINT_CLOSED}")).next().unwrap().to_string()
 }
 
 #[test]
@@ -48,7 +55,7 @@ fn launch_script_quotes_and_resume() {
     let rec = task(&conn, "Fix Sam's \"big\" importer");
     let mut l = Launch { account_cmd: "claude-two", claude_session_id: "uuid-1", resume: false, settings_file: Path::new("C:/data/task-settings.json"), bin_dir: Some(Path::new("C:/bin")), data_dir_override: None, quiet: false, subagent_model: None, config_dir: None };
     let s = launch_script(&rec, &l);
-    assert!(s.starts_with(&format!("$env:UNPACK_TASK='{}'; $env:UNPACK_RULES='2'; $env:PATH='C:/bin;'+$env:PATH; ", rec.task.id)), "{s}");
+    assert!(s.starts_with(&format!("$env:UNPACK_TASK='{}'; $env:UNPACK_RULES='3'; $env:PATH='C:/bin;'+$env:PATH; ", rec.task.id)), "{s}");
     assert!(!s.contains("CLAUDE_CODE_SUBAGENT_MODEL") && !s.contains("CLAUDE_CONFIG_DIR"), "no forced helper model, no config folder: {s}");
     assert!(s.ends_with("claude-two --settings 'C:/data/task-settings.json' -n 'Atlas - Fix Sam''s big importer' --session-id uuid-1 'Read your brief above (if it is cut short, run: unpack brief), then carry on from its Next step.'"), "{s}");
     assert!(!s.contains('"'), "double quotes do not survive Windows PowerShell: {s}");
@@ -63,7 +70,26 @@ fn launch_script_quotes_and_resume() {
     l.subagent_model = Some("sonnet");
     l.config_dir = Some("C:/accounts/two");
     let s = launch_script(&rec, &l);
-    assert!(s.contains("$env:UNPACK_RULES='2'; $env:CLAUDE_CODE_SUBAGENT_MODEL='sonnet'; $env:CLAUDE_CONFIG_DIR='C:/accounts/two'; "), "{s}");
+    assert!(s.contains("$env:UNPACK_RULES='3'; $env:CLAUDE_CODE_SUBAGENT_MODEL='sonnet'; $env:CLAUDE_CONFIG_DIR='C:/accounts/two'; "), "{s}");
+}
+
+#[test]
+fn the_posix_launch_sets_the_same_things_and_quotes_them() {
+    let conn = open_memory().unwrap();
+    let rec = task(&conn, "Fix Sam's \"big\" $HOME `id` importer");
+    let mut l = Launch { account_cmd: "claude-two", claude_session_id: "uuid-1", resume: false, settings_file: Path::new("/Users/sam/Library/Application Support/Unpack/task-settings.json"), bin_dir: Some(Path::new("/Users/sam/.local/bin")), data_dir_override: Some("/tmp/trial dir"), quiet: false, subagent_model: Some("sonnet"), config_dir: Some("/Users/sam/.claude-two") };
+    let s = launch_script_posix(&rec, &l);
+    let environment = format!("export UNPACK_TASK='{}'; export UNPACK_RULES='3'; export CLAUDE_CODE_SUBAGENT_MODEL='sonnet'; export CLAUDE_CONFIG_DIR='/Users/sam/.claude-two'; export PATH='/Users/sam/.local/bin':\"$PATH\"; export UNPACK_DATA_DIR='/tmp/trial dir'; ", rec.task.id);
+    assert!(s.starts_with(&environment), "{s}");
+    assert!(s.contains("claude-two --settings '/Users/sam/Library/Application Support/Unpack/task-settings.json' -n 'Atlas - Fix Sam'\\''s big $HOME `id` importer' --session-id uuid-1 'Read your brief above"), "{s}");
+    assert!(s.ends_with(&format!("; {PRINT_CLOSED}")), "{s}");
+
+    (l.resume, l.quiet) = (true, true);
+    let s = launch_script_posix(&rec, &l);
+    assert!(s.ends_with(&format!("--resume uuid-1; {PRINT_CLOSED}")), "{s}");
+
+    let argv = launch_argv(&Shell::Posix("/bin/zsh".to_string()), &rec, &l);
+    assert_eq!(argv[..4], ["/bin/zsh", "-l", "-i", "-c"]);
 }
 
 #[test]
@@ -101,7 +127,8 @@ fn a_helper_model_is_set_only_when_the_setting_is() {
     cfg_set(&conn, "record.default_folder", "C:/projects").unwrap();
     cfg_set(&conn, "record.subagent_model", "sonnet").unwrap();
     open(&conn, &h, &task(&conn, "Fix the importer"), None, &dir, now).unwrap();
-    assert!(script_of(&h.calls.borrow()[0]).contains("$env:CLAUDE_CODE_SUBAGENT_MODEL='sonnet'; "));
+    let set = if cfg!(windows) { "$env:CLAUDE_CODE_SUBAGENT_MODEL='sonnet'; " } else { "export CLAUDE_CODE_SUBAGENT_MODEL='sonnet'; " };
+    assert!(script_of(&h.calls.borrow()[0]).contains(set));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -114,7 +141,7 @@ fn launch_survives_curly_quotes_and_a_trailing_backslash() {
     let s = launch_script(&rec, &l);
     assert!(s.contains("-n 'Atlas - Fix the customer\u{2019}\u{2019}s \u{2018}\u{2018}big\u{201A}\u{201A} importer' "), "{s}");
 
-    let argv = launch_argv(&rec, &l);
+    let argv = launch_argv(&Shell::PowerShell, &rec, &l);
     assert_eq!(argv[..4], ["powershell", "-NoLogo", "-NoExit", "-EncodedCommand"]);
     assert_eq!(argv.len(), 5);
     assert!(argv[4].chars().all(|c| c.is_ascii_alphanumeric() || "+/=".contains(c)), "nothing in it for any shell to re-read: {}", argv[4]);
@@ -153,7 +180,7 @@ fn open_creates_space_then_reuses_it() {
     assert_eq!(open(&conn, &h, &a, None, &dir, now).unwrap(), Opened::Started { fresh: true });
     assert_eq!((h.called("new_space"), h.called("new_tab")), (1, 0));
     let call = h.calls.borrow()[0].clone();
-    assert!(call.starts_with("new_space Atlas | C:/projects | fix the importer | powershell"), "{call}");
+    assert!(call.starts_with(&format!("new_space Atlas | C:/projects | fix the importer | {}", Shell::here().plain()[0])), "{call}");
     let script = script_of(&call);
     assert!(script.contains("claude-one --settings") && script.contains("--session-id"), "{script}");
     let s = live(&conn, &a);
@@ -598,6 +625,7 @@ fn a_conversation_file_says_which_folder_it_ran_in() {
     let _ = std::fs::remove_file(file);
 }
 
+#[cfg(windows)]
 #[test]
 fn a_session_started_from_the_app_calls_the_command_not_the_app() {
     let root = std::env::temp_dir().join(format!("unpack-home-{}", crate::models::new_id()));
@@ -639,4 +667,101 @@ fn the_sweep_archives_finished_tasks_a_day_later() {
     assert_eq!((archived(&done), archived(&fresh), archived(&dropped), archived(&open_one)), (true, false, true, false));
     h.down.set(false);
     assert!(sweep(&conn, &h, now, true).unwrap().is_empty(), "each task is archived once");
+}
+
+// ---- a new task starts by itself ----
+
+fn wanted(conn: &Connection, rec: &TaskRecord) -> (Option<String>, Option<String>) {
+    let r = again(conn, rec);
+    (r.start_wanted, r.start_error)
+}
+
+#[test]
+fn a_wanted_start_opens_one_session_and_clears_the_stamp() {
+    let (conn, h, dir, now) = (open_memory().unwrap(), FakeHerdr::default(), data_dir(), Utc::now());
+    cfg_set(&conn, "record.default_folder", "C:/projects").unwrap();
+    let old = task(&conn, "Made before");
+    let a = task(&conn, "Fix the importer");
+    assert!(!start_is_wanted(&conn) && start_wanted(&conn, &h, &dir, now, 5).unwrap().is_empty());
+    want_start(&conn, &a.task.id).unwrap();
+    assert_eq!(start_wanted(&conn, &h, &dir, now, 1).unwrap(), ["fix-the-importer"]);
+    assert_eq!(wanted(&conn, &a), (None, None));
+    assert!(live_session(&conn, &old.task.id).unwrap().is_none(), "a task nobody asked to start is left alone");
+    assert!(!h.calls.borrow().iter().any(|c| c.starts_with("focus")));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_task_with_a_session_is_never_focused_by_a_start() {
+    let (conn, h, dir, now) = (open_memory().unwrap(), FakeHerdr::default(), data_dir(), Utc::now());
+    cfg_set(&conn, "record.default_folder", "C:/projects").unwrap();
+    let a = task(&conn, "Fix the importer");
+    open(&conn, &h, &a, None, &dir, now).unwrap();
+    want_start(&conn, &a.task.id).unwrap();
+    let calls = h.calls.borrow().len();
+    assert!(start_wanted(&conn, &h, &dir, now, 1).unwrap().is_empty());
+    assert_eq!(h.calls.borrow().len(), calls);
+    assert_eq!(wanted(&conn, &a), (None, None));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn herdr_down_is_not_a_try_and_other_failures_stop_after_five() {
+    let (conn, h, dir, now) = (open_memory().unwrap(), FakeHerdr::default(), data_dir(), Utc::now());
+    cfg_set(&conn, "record.default_folder", "C:/projects").unwrap();
+    let a = task(&conn, "Fix the importer");
+    want_start(&conn, &a.task.id).unwrap();
+    h.down.set(true);
+    for i in 0..10 {
+        assert!(start_wanted(&conn, &h, &dir, now + Duration::seconds(i), 1).unwrap().is_empty());
+    }
+    let (stamp, error) = wanted(&conn, &a);
+    assert!(stamp.is_some() && error.unwrap().contains(HERDR_DOWN));
+    h.down.set(false);
+
+    // A data folder that is not there: the settings file cannot be written.
+    let gone = dir.join("missing").join("deeper");
+    assert_eq!(start_one(&conn, &h, &gone, now, &again(&conn, &a)).unwrap(), {
+        AutoStart::Failed(wanted(&conn, &a).1.unwrap())
+    });
+    assert!(start_wanted(&conn, &h, &dir, now + Duration::seconds(30), 1).unwrap().is_empty(), "not before a minute has passed");
+    for minute in 1..5 {
+        assert!(wanted(&conn, &a).0.is_some(), "still trying before try {}", minute + 1);
+        start_wanted(&conn, &h, &gone, now + Duration::minutes(minute), 1).unwrap();
+    }
+    let (stamp, error) = wanted(&conn, &a);
+    assert!(stamp.is_none() && error.is_some(), "given up, the error stays");
+
+    // Asking again starts afresh.
+    want_start(&conn, &a.task.id).unwrap();
+    assert_eq!(wanted(&conn, &a).1, None);
+    assert_eq!(start_wanted(&conn, &h, &dir, now + Duration::minutes(10), 1).unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn holding_parking_archiving_and_finishing_cancel_a_wanted_start() {
+    let (conn, h, dir) = (open_memory().unwrap(), FakeHerdr::default(), data_dir());
+    let a = task(&conn, "Fix the importer");
+    let set = || want_start(&conn, &a.task.id).unwrap();
+    set();
+    hold(&conn, &h, &a, true).unwrap();
+    assert_eq!(wanted(&conn, &a).0, None);
+    hold(&conn, &h, &a, false).unwrap();
+    set();
+    let _ = park(&conn, &h, &a);
+    assert_eq!(wanted(&conn, &a).0, None);
+    set();
+    set_archived(&conn, &a.task.id, true).unwrap();
+    assert_eq!(wanted(&conn, &a).0, None);
+    set();
+    finish(&conn, &h, &a, true, &dir).unwrap();
+    assert_eq!(wanted(&conn, &a).0, None);
+    set();
+    crate::repo::tasks::update_task(&conn, &a.task.id, &crate::models::TaskPatch { status: Some(Status::Done), ..Default::default() }).unwrap();
+    assert_eq!(wanted(&conn, &a).0, None);
+    let step = add_step(&conn, &a.task.id, "a step").unwrap();
+    want_start(&conn, &step.id).unwrap();
+    assert!(!start_is_wanted(&conn), "steps are never started");
+    let _ = std::fs::remove_dir_all(dir);
 }

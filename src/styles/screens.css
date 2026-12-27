@@ -1180,3 +1180,47 @@ button.ach-ev:hover {
   font-size: var(--fs-xs);
   color: var(--muted);
 }
+
+/* message watch, under the schedules */
+.lis-section {
+  margin-top: 32px;
+}
+.lis-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.lis-head h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: var(--fs-lg);
+}
+.lis-icon {
+  display: inline-flex;
+  color: var(--muted);
+}
+.sch-sub.lis-bad {
+  color: var(--danger);
+}
+.lis-said {
+  color: var(--text);
+}
+.lis-more {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 4px;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.lis-more .chev.open {
+  transform: rotate(90deg);
+}

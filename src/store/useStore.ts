@@ -50,7 +50,7 @@ interface StoreState {
   toggleDone: (id: string, origin?: Origin, next?: Status) => Promise<void>;
   /** `rank: false` skips the Up next refresh (the caller refreshes it later). */
   patchTask: (id: string, patch: TaskPatch, opts?: { rank?: boolean }) => Promise<Task | null>;
-  createQuick: (title: string) => Promise<Task | null>;
+  createQuick: (title: string, start?: boolean) => Promise<Task | null>;
   openCapture: () => void;
   closeCapture: () => void;
   refreshActivity: () => Promise<void>;
@@ -149,9 +149,9 @@ export const useStore = create<StoreState>((set, get) => ({
     }
   },
 
-  async createQuick(title) {
+  async createQuick(title, start = true) {
     try {
-      const task = await api.createTask({ title: title.trim() });
+      const task = await api.createTask({ title: title.trim() }, start);
       await get().loadAll();
       return task;
     } catch (e) {

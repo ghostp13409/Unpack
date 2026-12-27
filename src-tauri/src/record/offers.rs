@@ -65,6 +65,7 @@ pub fn decide_suggestion(conn: &Connection, id: &str, add: bool) -> Result<Optio
         store::set_desk(conn, &rec.task.id, &desk)?;
     }
     conn.execute("UPDATE suggestions SET state = 'added', task_id = ?2 WHERE id = ?1", params![id, rec.task.id]).map_err(db_err)?;
+    store::want_start(conn, &rec.task.id)?;
     Ok(Some(rec.slug))
 }
 

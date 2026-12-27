@@ -4,6 +4,8 @@ import type { DeskEvent, DeskStatus, PermissionDecision, UpdateBody } from "../t
 export interface ToolResult {
   text: string;
   is_error: boolean;
+  /** Set when the text was shortened: the stored event that holds all of it. */
+  seq?: number;
 }
 
 /** An `unpack new|tell|answer` call: shown as a card naming the task. */
@@ -17,7 +19,7 @@ export interface TaskAction {
 }
 
 export type ChatItem =
-  | { kind: "user"; key: string; text: string; at: string; /** The title of the schedule that sent it. */ scheduled?: string }
+  | { kind: "user"; key: string; text: string; at: string; /** The title of the schedule or message watch that sent it. */ scheduled?: string; listener?: boolean }
   | { kind: "text"; key: string; text: string; streaming: boolean }
   | { kind: "tool"; key: string; id: string; name: string; input: Record<string, unknown>; result: ToolResult | null; task: TaskAction | null }
   | { kind: "update"; key: string; update: UpdateBody; at: string }
@@ -31,6 +33,37 @@ export interface Conversation {
 }
 
 export function fold(events: DeskEvent[]): Conversation {
+  const { items, status, stream } = foldSettled(events);
+  return { items: withStream(items, stream), status };
+}
+
+const withStream = (items: ChatItem[], stream: string): ChatItem[] => (stream ? [...items, { kind: "text", key: "stream", text: stream, streaming: true }] : items);
+
+/**
+ * `fold` that remembers its last answer: while text streams in, only the piece being written is made again,
+ * and every earlier item is the same object as before.
+ */
+export function makeFolder(): (events: DeskEvent[]) => Conversation {
+  let head: DeskEvent[] = [];
+  let done: ReturnType<typeof foldSettled> | null = null;
+  return (events) => {
+    let end = events.length;
+    while (end > 0 && events[end - 1].kind === "delta") end--;
+    if (!done || head.length !== end || head.some((e, i) => e !== events[i])) {
+      head = events.slice(0, end);
+      done = foldSettled(head);
+    }
+    let stream = done.stream;
+    for (let i = end; i < events.length; i++) {
+      const e = events[i];
+      if (e.kind === "delta") stream += e.body.text;
+    }
+    return { items: withStream(done.items, stream), status: done.status };
+  };
+}
+
+/** The items, and the text still being written after the last of them. */
+function foldSettled(events: DeskEvent[]): Conversation & { stream: string } {
   const items: ChatItem[] = [];
   const seen = new Set<number>();
   const tools = new Map<string, Extract<ChatItem, { kind: "tool" }>>();
@@ -54,7 +87,7 @@ export function fold(events: DeskEvent[]): Conversation {
     switch (e.kind) {
       case "user":
         settle();
-        items.push({ kind: "user", key, text: e.body.text, at: e.created_at, ...(e.body.scheduled ? { scheduled: e.body.scheduled } : {}) });
+        items.push({ kind: "user", key, text: e.body.text, at: e.created_at, ...(e.body.scheduled ? { scheduled: e.body.scheduled } : {}), ...(e.body.listener ? { listener: true } : {}) });
         break;
       case "delta":
         stream += e.body.text;
@@ -76,7 +109,7 @@ export function fold(events: DeskEvent[]): Conversation {
       case "tool_result": {
         const t = tools.get(e.body.tool_use_id);
         if (!t) break;
-        t.result = { text: e.body.text, is_error: e.body.is_error };
+        t.result = { text: e.body.text, is_error: e.body.is_error, ...(e.body.cut ? { seq: e.seq } : {}) };
         if (t.task?.verb === "new" && !e.body.is_error) {
           const m = /^\s*(\S+)\s+(\S+)/.exec(e.body.text);
           if (m) t.task = { ...t.task, ref: m[2] };
@@ -111,8 +144,7 @@ export function fold(events: DeskEvent[]): Conversation {
       }
     }
   }
-  if (stream) items.push({ kind: "text", key: "stream", text: stream, streaming: true });
-  return { items, status };
+  return { items, status, stream };
 }
 
 /** Splits a command line into words, honouring single and double quotes. */

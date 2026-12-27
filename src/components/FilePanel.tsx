@@ -8,6 +8,7 @@ import { clampPanelWidth, readPanelWidth, savePanelWidth } from "../lib/panelWid
 import { whenShort } from "../lib/record";
 import { parseTable, TABLE_ROWS } from "../lib/table";
 import type { FileView, FolderEntry, OpenIn } from "../lib/types";
+import { fileManager, showInFolder } from "../lib/platform";
 import { useRecord } from "../store/useRecord";
 import { useStore } from "../store/useStore";
 import { Button } from "./Button";
@@ -238,7 +239,7 @@ export function FilePanel() {
             <button className="icon-btn" onClick={run("editor")} aria-label="Open in editor" title="Open in editor">
               <Code size={15} />
             </button>
-            <button className="icon-btn" onClick={run("explorer")} aria-label="Show in folder" title="Show in folder">
+            <button className="icon-btn" onClick={run("explorer")} aria-label={showInFolder} title={showInFolder}>
               <FolderOpen size={15} />
             </button>
             <button className="icon-btn" onClick={openDefault} aria-label="Open with the default app" title="Open with the default app">
@@ -248,7 +249,7 @@ export function FilePanel() {
         )}
         {v && isFolder && (
           <>
-            <button className="icon-btn" onClick={run("explorer")} aria-label="Open in File Explorer" title="Open in File Explorer">
+            <button className="icon-btn" onClick={run("explorer")} aria-label={`Open in ${fileManager}`} title={`Open in ${fileManager}`}>
               <FolderOpen size={15} />
             </button>
             <button className="icon-btn" onClick={run("terminal")} aria-label="Open in terminal" title="Open in terminal">

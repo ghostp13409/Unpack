@@ -1157,3 +1157,43 @@ button.fp-crumb:hover {
   background: var(--surface-2);
   color: var(--text);
 }
+
+/* long chats: the earlier page, and runs of a schedule */
+.conv-scroll {
+  overflow-anchor: none;
+}
+.conv-earlier,
+.run-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: none;
+  padding: 4px 6px;
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+.conv-earlier {
+  display: flex;
+  width: fit-content;
+  margin: 0 auto 8px;
+}
+.conv-earlier:hover,
+.run-line:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.run-line {
+  display: flex;
+  width: fit-content;
+  margin: 8px 0;
+}
+.run-line .chev {
+  transition: transform var(--ease);
+}
+.run-line .chev.open {
+  transform: rotate(90deg);
+}

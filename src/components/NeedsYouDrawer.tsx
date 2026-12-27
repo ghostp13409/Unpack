@@ -1,18 +1,21 @@
 import { X } from "lucide-react";
 import { useEffect } from "react";
+import { costLine, listenerDetail, listenerSuggestionText } from "../lib/listeners";
 import { needsYouCount, olderThanAWeek, whenShort } from "../lib/record";
 import { deskWords, suggestionText } from "../lib/schedules";
 import { suggestionLine } from "../lib/suggest";
-import type { NeedsYou, Schedule, Suggestion } from "../lib/types";
+import type { Listener, NeedsYou, Schedule, Suggestion } from "../lib/types";
+import { useListeners } from "../store/useListeners";
 import { useRecord } from "../store/useRecord";
 import { useSchedules } from "../store/useSchedules";
 import { Button } from "./Button";
+import { DraftCard } from "./DraftCard";
 import { GuideCard } from "./GuideCard";
-import { PathText } from "./PathText";
 import { QuestionCard } from "./QuestionCard";
+import { ResultCard } from "./ResultCard";
 import { StuckCard } from "./StuckCard";
 
-const KIND_LABEL: Record<NeedsYou["kind"], string> = { question: "Question", result: "Result", guide: "Steps for you", session: "Stuck" };
+const KIND_LABEL: Record<NeedsYou["kind"], string> = { question: "Question", result: "Result", guide: "Steps for you", session: "Stuck", draft: "Draft to send" };
 
 function Head({ item }: { item: NeedsYou }) {
   const openTask = useRecord((s) => s.openTask);
@@ -43,6 +46,7 @@ function Item({ item }: { item: NeedsYou }) {
       <Head item={item} />
       {item.kind === "question" && (
         <QuestionCard
+          entryId={item.entry_id}
           question={item.body}
           context={item.context}
           options={item.options}
@@ -54,9 +58,7 @@ function Item({ item }: { item: NeedsYou }) {
       )}
       {item.kind === "result" && (
         <>
-          <div className="ny-body">
-            <PathText text={item.body} />
-          </div>
+          <ResultCard body={item.body} report={item.report} />
           <div className="ny-buttons">
             <Button size="sm" onClick={() => openTask(item.task_id)}>
               Open
@@ -67,6 +69,7 @@ function Item({ item }: { item: NeedsYou }) {
           </div>
         </>
       )}
+      {item.kind === "draft" && item.draft && <DraftCard key={item.entry_id} entryId={item.entry_id} draft={item.draft} body={item.body} />}
       {item.kind === "guide" && <GuideCard entryId={item.entry_id} title={item.body} steps={item.steps} />}
       {item.kind === "session" && (
         <>
@@ -120,6 +123,28 @@ function ScheduleItem({ item }: { item: Schedule }) {
   );
 }
 
+function ListenerItem({ item }: { item: Listener }) {
+  const decide = useListeners((s) => s.decide);
+  return (
+    <div className="ny-card">
+      <div className="ny-head">
+        <span className="state-dot idle" aria-hidden="true" />
+        <span className="ny-title">{listenerSuggestionText(item)}</span>
+      </div>
+      <div className="ny-body ny-oneline">{listenerDetail(item)}</div>
+      <div className="faint xs">{costLine(item.free)}</div>
+      <div className="ny-buttons">
+        <Button size="sm" variant="primary" onClick={() => void decide(item.id, true)}>
+          Add
+        </Button>
+        <Button size="sm" onClick={() => void decide(item.id, false)}>
+          No
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 /** Everything that waits for the owner, in a panel on the right. Esc or a click outside closes it. */
 export function NeedsYouDrawer() {
   const open = useRecord((s) => s.drawerOpen);
@@ -140,6 +165,7 @@ export function NeedsYouDrawer() {
   const items = home?.needs_you ?? [];
   const suggestions = home?.suggestions ?? [];
   const schedules = home?.schedule_suggestions ?? [];
+  const watches = home?.listener_suggestions ?? [];
   const count = needsYouCount(home);
   const stale = olderThanAWeek(items);
 
@@ -169,6 +195,9 @@ export function NeedsYouDrawer() {
           ))}
           {schedules.map((s) => (
             <ScheduleItem key={s.id} item={s} />
+          ))}
+          {watches.map((l) => (
+            <ListenerItem key={l.id} item={l} />
           ))}
         </div>
       </aside>

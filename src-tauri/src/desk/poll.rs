@@ -29,10 +29,16 @@ pub fn spawn(app: AppHandle, data_dir: PathBuf) {
         };
         // No process of ours survives an app restart, so nothing can still be waiting for an answer.
         let _ = deny_all_pending(&conn);
-        let shared = Arc::new(Mutex::new((conn, PollState::default())));
+        let shared = Arc::new(Mutex::new((conn, PollState { data_dir: Some(data_dir), ..Default::default() })));
         // Schedules run only while the app is open: an interval counts from here, and a daily time missed before this runs once.
         let app_start = Utc::now();
         let mut last_schedule_look: Option<std::time::Instant> = None;
+        let mut last_listen_look: Option<std::time::Instant> = None;
+        if let Ok(guard) = shared.lock()
+            && let Err(e) = crate::record::listeners::offer_ready_made(&guard.0, app_start)
+        {
+            log::warn!("message watch: {e}");
+        }
         loop {
             tokio::time::sleep(EVERY).await;
             let for_tick = shared.clone();
@@ -56,6 +62,11 @@ pub fn spawn(app: AppHandle, data_dir: PathBuf) {
             if last_schedule_look.is_none_or(|at| at.elapsed() >= SCHEDULES_EVERY) {
                 last_schedule_look = Some(std::time::Instant::now());
                 run_due_schedules(&app, &shared, app_start).await;
+            }
+            // Message watch runs on its own task: a slow check never holds up this loop.
+            if last_listen_look.is_none_or(|at| at.elapsed() >= super::listen::EVERY) {
+                last_listen_look = Some(std::time::Instant::now());
+                super::listen::look(&app);
             }
         }
     });
@@ -94,6 +105,8 @@ pub struct PollState {
     last_version: Option<i64>,
     last_sweep: Option<DateTime<Utc>>,
     last_stamp: Option<String>,
+    /// Where a new task's session is started from; `None` starts nothing.
+    pub data_dir: Option<PathBuf>,
 }
 
 /// A short text that changes whenever something a screen shows from the record changes (tasks, entries, sessions, files, watches,
@@ -101,7 +114,8 @@ pub struct PollState {
 pub fn record_stamp(conn: &Connection) -> String {
     conn.query_row(
         "SELECT (SELECT count(*) || ':' || coalesce(max(updated_at), '') || ':' || coalesce(sum(length(work_state) + length(stands) + length(next_step) + (status = 'done')), 0)
-                    || ':' || coalesce(sum(archived_at IS NOT NULL), 0) || ':' || coalesce(sum(on_hold), 0) FROM tasks)
+                    || ':' || coalesce(sum(archived_at IS NOT NULL), 0) || ':' || coalesce(sum(on_hold), 0)
+                    || ':' || count(start_wanted) || ':' || coalesce(sum(length(start_error)), 0) FROM tasks)
              || '|' || (SELECT count(*) || ':' || coalesce(sum(delivered_at IS NULL), 0) || ':' || coalesce(sum(state = 'open'), 0) || ':' || coalesce(sum(state = 'seen'), 0)
                     || ':' || coalesce(sum(length(data)), 0) || ':' || coalesce(sum(state = 'dismissed'), 0) FROM entries)
              || '|' || (SELECT count(*) || ':' || coalesce(sum(ended_at IS NULL), 0) FROM sessions)
@@ -113,6 +127,8 @@ pub fn record_stamp(conn: &Connection) -> String {
              || '|' || (SELECT count(*) || ':' || coalesce(sum(length(state)), 0) || ':' || coalesce(max(updated_at), '') || ':' || (SELECT count(*) FROM goal_tasks) FROM goals)
              || '|' || (SELECT count(*) || ':' || coalesce(max(value), '') FROM settings WHERE key LIKE 'record.dismissed_stuck.%')
              || '|' || (SELECT count(*) || ':' || coalesce(sum(state = 'suggested'), 0) || ':' || coalesce(sum(state = 'on'), 0) || ':' || coalesce(max(last_run_at), '') || ':' || coalesce(sum(length(title) + length(prompt)), 0) FROM schedules)
+             || '|' || (SELECT count(*) || ':' || coalesce(sum(state = 'suggested'), 0) || ':' || coalesce(sum(state = 'on'), 0) || ':' || coalesce(max(last_check_at), '') || ':' || coalesce(sum(wakes), 0)
+                    || ':' || coalesce(sum(length(title) + length(people) + length(words) + length(note) + length(coalesce(last_status, ''))), 0) || ':' || (SELECT count(*) FROM listener_pending) FROM listeners)
              || '|' || coalesce((SELECT value FROM settings WHERE key = 'record.last_checked'), '')",
         [],
         |r| r.get(0),
@@ -146,6 +162,17 @@ pub fn tick(conn: &Connection, herdr: &dyn Herdr, now: DateTime<Utc>, st: &mut P
         }
     }
 
+    // New tasks that wait for a session, one per look, whether or not a front desk is open.
+    let mut starting = false;
+    if let Some(data_dir) = &st.data_dir
+        && session::start_is_wanted(conn)
+    {
+        starting = true;
+        if let Err(e) = session::start_wanted(conn, herdr, data_dir, now, 1) {
+            log::warn!("starting a new task: {e}");
+        }
+    }
+
     let mut swept = false;
     if st.last_sweep.is_none_or(|at| now - at >= Duration::seconds(SWEEP_EVERY)) {
         st.last_sweep = Some(now);
@@ -154,7 +181,7 @@ pub fn tick(conn: &Connection, herdr: &dyn Herdr, now: DateTime<Utc>, st: &mut P
     // Read after our own writes, so they are not mistaken for someone else's next time.
     st.last_version = conn.query_row("PRAGMA data_version", [], |r| r.get(0)).ok();
     // A chat that is talking writes lines all the time; screens reload only when the record itself moved.
-    let stamp = if moved || swept || !events.is_empty() || st.last_stamp.is_none() { Some(record_stamp(conn)) } else { None };
+    let stamp = if moved || swept || starting || !events.is_empty() || st.last_stamp.is_none() { Some(record_stamp(conn)) } else { None };
     let changed = !events.is_empty() || swept || matches!((&stamp, &st.last_stamp), (Some(new), Some(old)) if new != old);
     if stamp.is_some() {
         st.last_stamp = stamp;
@@ -183,6 +210,7 @@ fn desk_updates(conn: &Connection) -> Result<Vec<DeskEvent>, String> {
             let rec = resolve_task(conn, &e.task_id)?;
             let kind = match e.kind {
                 EntryKind::Question => "question",
+                EntryKind::Draft => "draft",
                 EntryKind::Guide => "guide",
                 _ => "report",
             };
@@ -191,6 +219,8 @@ fn desk_updates(conn: &Connection) -> Result<Vec<DeskEvent>, String> {
             body["context"] = serde_json::json!(e.context);
             body["recommend"] = serde_json::json!(e.recommend);
             body["steps"] = serde_json::json!(e.steps);
+            body["draft"] = serde_json::json!(e.draft);
+            body["report"] = serde_json::json!(e.report);
             events.push(append_event(conn, desk, "update", &body)?);
         }
     }
@@ -236,7 +266,7 @@ mod tests {
         assert!(for_d1.seq > 0);
         assert_eq!(
             for_d1.body,
-            json!({"task_id": a.task.id, "slug": "fix-the-importer", "space": "Platform", "title": "Fix the importer", "entry_id": q.id, "entry_kind": "question", "body": "Keep bad rows?", "options": [], "context": null, "recommend": null, "steps": []})
+            json!({"task_id": a.task.id, "slug": "fix-the-importer", "space": "Platform", "title": "Fix the importer", "entry_id": q.id, "entry_kind": "question", "body": "Keep bad rows?", "options": [], "context": null, "recommend": null, "steps": [], "draft": null, "report": null})
         );
         let for_d2 = t.events.iter().find(|e| e.desk_id == d2.id).unwrap();
         assert_eq!((for_d2.body["entry_kind"].as_str(), for_d2.body["body"].as_str(), for_d2.body["space"].as_str()), (Some("report"), Some("Rules are live."), Some("Observability")));
@@ -341,6 +371,28 @@ mod tests {
         assert!(tick_now(&mine, &mut st).changed);
         assert!(!tick_now(&mine, &mut st).changed, "told once");
         drop((mine, theirs));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_task_that_waits_for_its_session_is_started_with_no_desk_open() {
+        use crate::record::store::{live_session, want_start};
+        let dir = std::env::temp_dir().join(format!("unpack-poll-start-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = open_memory().unwrap();
+        crate::record::cfg_set(&conn, "record.default_folder", &dir.to_string_lossy()).unwrap();
+        let (herdr, mut st) = (FakeHerdr::default(), PollState { data_dir: Some(dir.clone()), ..Default::default() });
+        let (a, b) = (create_task(&conn, "Atlas", "Fix the importer").unwrap(), create_task(&conn, "Atlas", "Alert rules").unwrap());
+        tick(&conn, &herdr, Utc::now(), &mut st).unwrap();
+        assert!(live_session(&conn, &a.task.id).unwrap().is_none(), "a task nobody asked to start stays as it is");
+        want_start(&conn, &a.task.id).unwrap();
+        want_start(&conn, &b.task.id).unwrap();
+        assert!(tick(&conn, &herdr, Utc::now(), &mut st).unwrap().changed);
+        assert!(live_session(&conn, &a.task.id).unwrap().is_some());
+        assert!(live_session(&conn, &b.task.id).unwrap().is_none(), "one per look");
+        tick(&conn, &herdr, Utc::now(), &mut st).unwrap();
+        assert!(live_session(&conn, &b.task.id).unwrap().is_some());
+        assert!(!crate::record::session::start_is_wanted(&conn));
         let _ = std::fs::remove_dir_all(dir);
     }
 

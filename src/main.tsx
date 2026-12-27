@@ -8,6 +8,7 @@ import "./styles/stats.css";
 import "./styles/record.css";
 import "./styles/desk.css";
 import "./styles/screens.css";
+import "./styles/guide.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

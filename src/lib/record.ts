@@ -11,18 +11,30 @@ export interface StateInput {
   blocked?: boolean;
   on_hold?: boolean;
   life?: Life;
+  starting?: boolean;
 }
 
 export function taskState(t: StateInput): { label: string; tone: Tone } {
   if (t.status === "done") return { label: "Done", tone: "done" };
   if (t.status === "dropped") return { label: "Dropped", tone: "done" };
   if (t.work_state === "needs_you" || (t.open_questions ?? 0) > 0 || t.blocked) return { label: "Needs you", tone: "you" };
+  if (t.starting) return { label: "Starting", tone: "run" };
   if (t.on_hold || t.life === "on_hold") return { label: "On hold", tone: "park" };
   if (t.life === "abandoned") return { label: LIFE_LABEL.abandoned, tone: "idle" };
   if (t.work_state === "running") return { label: "Running", tone: "run" };
   if (t.work_state === "parked") return { label: "Parked", tone: "park" };
   if (t.status === "todo") return { label: "Not started", tone: "new" };
   return { label: "No session", tone: "idle" };
+}
+
+/**
+ * Whether a task offers the Start button: it was never started, or the last try failed.
+ * While a start is under way with nothing wrong, there is nothing to press.
+ */
+export function canStart(t: { status: Status; work_state: WorkState; starting: boolean; start_error: string | null }): boolean {
+  if (t.status === "done" || t.status === "dropped") return false;
+  if (t.start_error) return true;
+  return !t.starting && t.status === "todo" && t.work_state === "none";
 }
 
 /** Plain names for the life of a task. */
@@ -91,8 +103,8 @@ export function lastUpdate(tasks: HomeTask[]): string | null {
 }
 
 /** What waits for the owner: items, "looks like a task" suggestions and suggested schedules. */
-export function needsYouCount(home: Pick<Home, "needs_you" | "suggestions" | "schedule_suggestions"> | null | undefined): number {
-  return home ? home.needs_you.length + home.suggestions.length + (home.schedule_suggestions?.length ?? 0) : 0;
+export function needsYouCount(home: Pick<Home, "needs_you" | "suggestions" | "schedule_suggestions" | "listener_suggestions"> | null | undefined): number {
+  return home ? home.needs_you.length + home.suggestions.length + (home.schedule_suggestions?.length ?? 0) + (home.listener_suggestions?.length ?? 0) : 0;
 }
 
 /** Entry ids of the cards that have waited more than a week: what "Clear older than a week" dismisses. */

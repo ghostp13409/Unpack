@@ -1,6 +1,7 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useMemo, useState } from "react";
-import { sessionLabel, spaceCountLine, spaceSections, stepsOf, taskState, whenShort } from "../lib/record";
+import { StartLine } from "../components/StartLine";
+import { canStart, sessionLabel, spaceCountLine, spaceSections, stepsOf, taskState, whenShort } from "../lib/record";
 import type { HomeTask } from "../lib/types";
 import { useRecord } from "../store/useRecord";
 import { useStore } from "../store/useStore";
@@ -14,7 +15,7 @@ function TaskCard({ task, detailed }: { task: HomeTask; detailed: boolean }) {
   const meta = detailed
     ? [herdrUp ? sessionLabel(task.session) : null, task.waiting_on.length ? `Waiting on ${task.waiting_on.join(", ")}` : null, `Updated ${whenShort(task.updated_at)}`].filter(Boolean).join(" · ")
     : null;
-  return (
+  const card = (
     <button className={`card task-card ${task.status === "done" ? "done" : ""}`} onClick={() => openTask(task.id)}>
       <span className="task-card-top">
         <span className="task-card-title">{task.title}</span>
@@ -32,6 +33,14 @@ function TaskCard({ task, detailed }: { task: HomeTask; detailed: boolean }) {
       )}
       {meta && <span className="task-card-meta">{meta}</span>}
     </button>
+  );
+  const startable = canStart(task);
+  if (!startable) return card;
+  return (
+    <div className="task-card-wrap">
+      {card}
+      <StartLine taskId={task.id} title={task.title} error={task.start_error} />
+    </div>
   );
 }
 

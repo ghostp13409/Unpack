@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { originOf } from "../lib/celebrate";
+import { modKey } from "../lib/platform";
 import { useStore } from "../store/useStore";
 import { nextCursor, resolveShortcut } from "./shortcuts";
 
@@ -24,7 +25,7 @@ function focusAfterRender(selector: string, select = false) {
 }
 
 /**
- * Global keyboard shortcuts: Ctrl+N capture, Ctrl+K search, Ctrl+, settings,
+ * Global keyboard shortcuts (Ctrl here is Cmd on a Mac): Ctrl+N capture, Ctrl+K search, Ctrl+, settings,
  * J/K move the cursor through the visible rows, Enter open, D done, E edit title,
  * Esc close the detail panel or sheet. Letters are ignored while typing.
  */
@@ -33,8 +34,9 @@ export function useShortcuts() {
     const onKey = (e: KeyboardEvent) => {
       const action = resolveShortcut({
         key: e.key,
-        ctrlKey: e.ctrlKey,
-        metaKey: e.metaKey,
+        // `resolveShortcut` calls the platform's shortcut key `ctrlKey`; the other modifier only blocks the letters.
+        ctrlKey: modKey(e),
+        metaKey: !modKey(e) && (e.ctrlKey || e.metaKey),
         altKey: e.altKey,
         shiftKey: e.shiftKey,
         typing: isTypingTarget(e.target),

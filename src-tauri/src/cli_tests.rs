@@ -28,7 +28,7 @@ fn ok(c: &Ctx, line: &[&str]) -> String {
 fn new_then_find_round_trip() {
     let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
     let c = ctx(&conn, &h, None);
-    assert!(ok(&c, &["new", "--space", "Atlas", "--title", "Fix the importer"]).starts_with("fix-the-importer"));
+    assert!(ok(&c, &["new", "--space", "Atlas", "--title", "Fix the importer", "--later"]).starts_with("fix-the-importer"));
     let found = ok(&c, &["find", "importer"]);
     assert!(found.contains("Atlas › Fix the importer"), "{found}");
     assert!(found.contains("fix-the-importer"), "{found}");
@@ -48,7 +48,7 @@ fn note_without_task_is_an_error() {
 #[test]
 fn note_and_stand_show_up_in_show() {
     let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
-    ok(&ctx(&conn, &h, None), &["new", "--space", "Atlas", "--title", "Fix the importer"]);
+    ok(&ctx(&conn, &h, None), &["new", "--space", "Atlas", "--title", "Fix the importer", "--later"]);
     let c = ctx(&conn, &h, Some("fix-the-importer"));
     ok(&c, &["note", "decision", "Use batches", "--why", "keeps order", "--replaces", "row by row"]);
     ok(&c, &["stand", "Half way", "--next", "Finish the rest"]);
@@ -63,7 +63,7 @@ fn note_and_stand_show_up_in_show() {
 fn ask_then_answer_round_trip() {
     let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
     let desk = ctx(&conn, &h, None);
-    ok(&desk, &["new", "--space", "Atlas", "--title", "Fix the importer"]);
+    ok(&desk, &["new", "--space", "Atlas", "--title", "Fix the importer", "--later"]);
     let task = ctx(&conn, &h, Some("fix-the-importer"));
     ok(&task, &["ask", "Drop or keep bad rows?", "--options", "Drop | Keep"]);
     let inbox = ok(&desk, &["inbox"]);
@@ -83,8 +83,8 @@ fn ask_then_answer_round_trip() {
 fn wait_desk_filters_by_task() {
     let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
     let desk = ctx(&conn, &h, None);
-    ok(&desk, &["new", "--space", "Atlas", "--title", "One thing"]);
-    ok(&desk, &["new", "--space", "Atlas", "--title", "Other thing"]);
+    ok(&desk, &["new", "--space", "Atlas", "--title", "One thing", "--later"]);
+    ok(&desk, &["new", "--space", "Atlas", "--title", "Other thing", "--later"]);
     ok(&ctx(&conn, &h, Some("one-thing")), &["report", "First is finished"]);
     ok(&ctx(&conn, &h, Some("other-thing")), &["report", "Second is finished"]);
     let only = ok(&desk, &["wait", "--desk", "one-thing", "--timeout", "0"]);
@@ -96,7 +96,7 @@ fn wait_desk_filters_by_task() {
 #[test]
 fn a_short_wait_does_not_claim_to_be_a_waiter() {
     let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
-    ok(&ctx(&conn, &h, None), &["new", "--space", "Atlas", "--title", "One thing"]);
+    ok(&ctx(&conn, &h, None), &["new", "--space", "Atlas", "--title", "One thing", "--later"]);
     let id = resolve_task(&conn, "one-thing").unwrap().task.id;
     insert_session(&conn, &id, "c-1", "a", "t1", "p1", "tb1").unwrap();
     assert_eq!(ok(&ctx(&conn, &h, Some("one-thing")), &["wait", "--timeout", "0"]), NOTHING_NEW);
@@ -125,7 +125,7 @@ fn unknown_command_lists_commands() {
 fn json_flag_gives_one_object() {
     let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
     let c = ctx(&conn, &h, None);
-    let v: serde_json::Value = serde_json::from_str(&ok(&c, &["new", "--space", "Atlas", "--title", "One thing", "--json"])).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&ok(&c, &["new", "--space", "Atlas", "--title", "One thing", "--json", "--later"])).unwrap();
     assert_eq!(v["ok"], true);
     assert_eq!(v["slug"], "one-thing");
     let out = sh(&c, &["show", "missing-task", "--json"]);
@@ -138,7 +138,7 @@ fn json_flag_gives_one_object() {
 #[test]
 fn files_watches_and_config() {
     let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
-    ok(&ctx(&conn, &h, None), &["new", "--space", "Atlas", "--title", "One thing"]);
+    ok(&ctx(&conn, &h, None), &["new", "--space", "Atlas", "--title", "One thing", "--later"]);
     let mut c = ctx(&conn, &h, Some("one-thing"));
     c.cwd = work_folder();
     std::fs::create_dir_all(c.cwd.join("notes")).unwrap();
@@ -168,7 +168,7 @@ fn files_watches_and_config() {
 fn tell_records_an_ask_with_its_source() {
     let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
     let c = ctx(&conn, &h, None);
-    ok(&c, &["new", "--space", "Atlas", "--title", "One thing"]);
+    ok(&c, &["new", "--space", "Atlas", "--title", "One thing", "--later"]);
     let sid = ok(&c, &["source", "add", "--kind", "chat", "--sender", "Alex Morgan", "--text", "Please look at this"]);
     let sid = sid.split_whitespace().next().unwrap().to_string();
     ok(&c, &["tell", "one-thing", "Look", "at", "it", "--source", &sid]);
@@ -184,7 +184,7 @@ fn concurrent_wait_and_note() {
     let path = dir.join("tasks.db");
     {
         let conn = open(&path).unwrap();
-        ok(&ctx(&conn, &FakeHerdr::default(), None), &["new", "--space", "Atlas", "--title", "One thing"]);
+        ok(&ctx(&conn, &FakeHerdr::default(), None), &["new", "--space", "Atlas", "--title", "One thing", "--later"]);
     }
     let writer = {
         let path = path.clone();
@@ -216,7 +216,7 @@ fn identifier_matches_the_app_config() {
 #[test]
 fn brief_and_hook_commands() {
     let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
-    ok(&ctx(&conn, &h, None), &["new", "--space", "Atlas", "--title", "One thing"]);
+    ok(&ctx(&conn, &h, None), &["new", "--space", "Atlas", "--title", "One thing", "--later"]);
     assert!(ok(&ctx(&conn, &h, None), &["brief", "one-thing"]).contains("# Task: One thing"));
 
     let mut inside = ctx(&conn, &h, Some("one-thing"));
@@ -237,7 +237,7 @@ fn brief_and_hook_commands() {
 fn open_park_close_commands() {
     let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
     let c = ctx(&conn, &h, None);
-    ok(&c, &["new", "--space", "Atlas", "--title", "One thing"]);
+    ok(&c, &["new", "--space", "Atlas", "--title", "One thing", "--later"]);
     assert!(ok(&c, &["open", "one-thing", "--account", "b"]).contains("Started"));
     assert!(ok(&c, &["open", "one-thing"]).contains("already open"));
     assert!(ok(&c, &["status"]).contains("[idle]"), "what the session is really doing");
@@ -249,7 +249,7 @@ fn open_park_close_commands() {
     assert!(ok(&c, &["status"]).contains("No open tasks"));
     ok(&c, &["sweep", "--force"]);
 
-    ok(&c, &["new", "--space", "Atlas", "--title", "Old idea"]);
+    ok(&c, &["new", "--space", "Atlas", "--title", "Old idea", "--later"]);
     ok(&c, &["close", "old-idea", "--dropped"]);
     assert_eq!(resolve_task(&conn, "old-idea").unwrap().task.status, crate::models::Status::Dropped);
 }
@@ -258,7 +258,7 @@ fn open_park_close_commands() {
 fn tell_and_answer_reach_the_session() {
     let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
     let c = ctx(&conn, &h, None);
-    ok(&c, &["new", "--space", "Atlas", "--title", "One thing"]);
+    ok(&c, &["new", "--space", "Atlas", "--title", "One thing", "--later"]);
     let told = ok(&c, &["tell", "one-thing", "Look at it"]);
     assert!(told.contains("opened"), "{told}");
     assert_eq!(h.called("new_space"), 1);
@@ -288,7 +288,7 @@ fn tree_commands_and_close_clean_up() {
     c.data_dir = root.join("data");
     let mut desk = ctx(&conn, &h, None);
     desk.data_dir = root.join("data");
-    ok(&desk, &["new", "--space", "Atlas", "--title", "One thing"]);
+    ok(&desk, &["new", "--space", "Atlas", "--title", "One thing", "--later"]);
     let path = ok(&c, &["tree", "add", repo.to_str().unwrap()]);
     assert_eq!(std::path::PathBuf::from(path.trim()), root.join("_trees").join("atlas").join("one-thing"));
     assert!(std::path::Path::new(path.trim()).is_dir());
@@ -299,7 +299,7 @@ fn tree_commands_and_close_clean_up() {
     assert!(root.join("data").join("salvage").join("one-thing-atlas.patch").is_file(), "after saving what was in them");
 
     ok(&desk, &["config", "set", "record.trees_root", root.join("elsewhere").to_str().unwrap()]);
-    ok(&desk, &["new", "--space", "Atlas", "--title", "Other thing"]);
+    ok(&desk, &["new", "--space", "Atlas", "--title", "Other thing", "--later"]);
     let path = ok(&c, &["tree", "add", repo.to_str().unwrap(), "--task", "other-thing", "--branch", "try/it"]);
     assert!(path.trim().replace('\\', "/").ends_with("elsewhere/atlas/other-thing"), "{path}");
     assert!(ok(&c, &["tree", "done", "--task", "other-thing"]).contains("Removed"));
@@ -310,14 +310,14 @@ fn tree_commands_and_close_clean_up() {
 #[test]
 fn front_desk_commands_are_refused_inside_a_task_session() {
     let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
-    ok(&ctx(&conn, &h, None), &["new", "--space", "Atlas", "--title", "One thing"]);
+    ok(&ctx(&conn, &h, None), &["new", "--space", "Atlas", "--title", "One thing", "--later"]);
     let inside = ctx(&conn, &h, Some("one-thing"));
     ok(&inside, &["ask", "Which way?", "--open"]);
     let q = open_questions(&conn, None).unwrap().remove(0);
     let attempts: [&[&str]; 8] = [
         &["answer", &q.id[..8], "The way I like"],
         &["tell", "one-thing", "Do something else"],
-        &["new", "--space", "Atlas", "--title", "Sneaky"],
+        &["new", "--space", "Atlas", "--title", "Sneaky", "--later"],
         &["open", "one-thing"],
         &["park", "one-thing"],
         &["close", "one-thing", "--dropped"],
@@ -338,7 +338,7 @@ fn front_desk_commands_are_refused_inside_a_task_session() {
 fn answer_needs_enough_of_the_question_id() {
     let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
     let desk = ctx(&conn, &h, None);
-    ok(&desk, &["new", "--space", "Atlas", "--title", "One thing"]);
+    ok(&desk, &["new", "--space", "Atlas", "--title", "One thing", "--later"]);
     ok(&ctx(&conn, &h, Some("one-thing")), &["ask", "How long may it take?", "--open"]);
     let q = open_questions(&conn, None).unwrap().remove(0);
     let out = sh(&desk, &["answer", &q.id[..1], "weeks", "is", "fine"]);
@@ -370,7 +370,7 @@ fn backup_copies_the_database_without_changing_it() {
 #[test]
 fn words_that_look_like_options_stay_in_the_text() {
     let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
-    ok(&ctx(&conn, &h, None), &["new", "--space", "Atlas", "--title", "One thing"]);
+    ok(&ctx(&conn, &h, None), &["new", "--space", "Atlas", "--title", "One thing", "--later"]);
     let c = ctx(&conn, &h, Some("one-thing"));
     ok(&c, &["note", "finding", "pass", "--verbose", "to", "it", "--why", "it prints more"]);
     let id = resolve_task(&conn, "one-thing").unwrap().task.id;
@@ -397,11 +397,11 @@ fn desk_of(conn: &Connection, slug: &str) -> Option<String> {
 fn new_tell_and_answer_stamp_the_in_app_desk() {
     let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
     let mut desk = ctx(&conn, &h, None);
-    ok(&desk, &["new", "--space", "Atlas", "--title", "Plain one"]);
+    ok(&desk, &["new", "--space", "Atlas", "--title", "Plain one", "--later"]);
     assert_eq!(desk_of(&conn, "plain-one"), None, "a terminal front desk leaves no stamp");
 
     desk.desk_env = Some("desk-1".into());
-    ok(&desk, &["new", "--space", "Atlas", "--title", "Fix the importer"]);
+    ok(&desk, &["new", "--space", "Atlas", "--title", "Fix the importer", "--later"]);
     assert_eq!(desk_of(&conn, "fix-the-importer").as_deref(), Some("desk-1"));
 
     desk.desk_env = Some("desk-2".into());
@@ -471,7 +471,7 @@ fn import_brings_a_sessions_tasks_into_the_record() {
 #[test]
 fn a_question_can_carry_answer_buttons() {
     let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
-    ok(&ctx(&conn, &h, None), &["new", "--space", "Atlas", "--title", "Fix the importer"]);
+    ok(&ctx(&conn, &h, None), &["new", "--space", "Atlas", "--title", "Fix the importer", "--later"]);
     ok(&ctx(&conn, &h, Some("fix-the-importer")), &["ask", "Keep the bad rows?", "--options", "Keep them | Drop them |  "]);
     let q = &open_questions(&conn, None).unwrap()[0];
     assert_eq!((q.body.as_str(), q.options.clone()), ("Keep the bad rows?", vec!["Keep them".to_string(), "Drop them".to_string()]));
@@ -535,7 +535,7 @@ fn schedule_suggest_offers_a_schedule_without_running_it() {
 // ---- refinements: asking, reporting, guides, steps, spaces ----
 
 fn one_task(conn: &Connection, h: &FakeHerdr) {
-    ok(&ctx(conn, h, None), &["new", "--space", "Atlas", "--title", "One thing"]);
+    ok(&ctx(conn, h, None), &["new", "--space", "Atlas", "--title", "One thing", "--later"]);
 }
 
 #[test]
@@ -568,12 +568,12 @@ fn ask_stores_its_context_and_recommendation() {
     let c = ctx(&conn, &h, Some("one-thing"));
     let out = sh(&c, &["ask", "Send the summary to Jordan?"]);
     assert_eq!((out.code, open_questions(&conn, None).unwrap().len()), (1, 0), "refused, nothing stored: {}", out.text);
-    let said = ok(&c, &["ask", "Send the summary to Jordan?", "--context", "It goes to the Atlas channel.", "--options", "Send | Not yet", "--recommend", "Send"]);
+    let said = ok(&c, &["ask", "Send the summary to Jordan?", "--context", "It goes to the Atlas channel.", "--options", "Post it | Not yet", "--recommend", "Post it"]);
     assert!(!said.contains("Keep `unpack wait`"), "{said}");
     let q = open_questions(&conn, None).unwrap().remove(0);
-    assert_eq!((q.context.as_deref(), q.recommend.as_deref(), q.options.len()), (Some("It goes to the Atlas channel."), Some("Send"), 2));
+    assert_eq!((q.context.as_deref(), q.recommend.as_deref(), q.options.len()), (Some("It goes to the Atlas channel."), Some("Post it"), 2));
     let inbox = ok(&ctx(&conn, &h, None), &["inbox"]);
-    assert!(inbox.contains("Context: It goes to the Atlas channel.") && inbox.contains("it would pick: Send"), "{inbox}");
+    assert!(inbox.contains("Context: It goes to the Atlas channel.") && inbox.contains("it would pick: Post it"), "{inbox}");
 }
 
 #[test]
@@ -589,7 +589,7 @@ fn help_prints_how_a_command_is_used_and_writes_nothing() {
     }
     assert!(ok(&c, &["ask", "--help", "Is this stored?"]).starts_with("Usage: unpack ask"));
     let id = resolve_task(&conn, "one-thing").unwrap().task.id;
-    assert!(list_entries(&conn, &id, None).unwrap().is_empty(), "nothing was written");
+    assert!(list_entries(&conn, &id, None).unwrap().iter().all(|e| e.kind == EntryKind::Ask), "nothing was written");
     assert!(ok(&c, &["--help"]).contains("Commands:"));
 }
 
@@ -598,13 +598,13 @@ fn a_text_that_starts_with_an_unknown_option_is_refused() {
     let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
     one_task(&conn, &h);
     let c = ctx(&conn, &h, Some("one-thing"));
-    for line in [&["ask", "--question", "Send it?", "--open"][..], &["report", "--summary-text", "Done"], &["note", "finding", "--verbose", "x"], &["stand", "--where", "half"]] {
+    for line in [&["ask", "--question", "Send it?", "--open"][..], &["report", "--summary-text", "Done"], &["note", "finding", "--verbose", "x"], &["stand", "--place", "half"]] {
         let out = sh(&c, line);
         assert_eq!(out.code, 1, "{line:?}");
         assert!(out.text.contains("Usage: unpack"), "says how to redo it: {}", out.text);
     }
     let id = resolve_task(&conn, "one-thing").unwrap().task.id;
-    assert!(list_entries(&conn, &id, None).unwrap().is_empty());
+    assert!(list_entries(&conn, &id, None).unwrap().iter().all(|e| e.kind == EntryKind::Ask));
 }
 
 #[test]
@@ -621,7 +621,7 @@ fn a_report_is_short_and_registers_its_files() {
     let missing = sh(&c, &["report", "Done.", "--file", "gone.md"]);
     assert!(missing.code == 1 && missing.text.contains(&c.cwd.display().to_string()), "{}", missing.text);
     let id = resolve_task(&conn, "one-thing").unwrap().task.id;
-    assert!(list_entries(&conn, &id, None).unwrap().is_empty(), "a refused report writes nothing");
+    assert!(list_entries(&conn, &id, None).unwrap().iter().all(|e| e.kind == EntryKind::Ask), "a refused report writes nothing");
 
     ok(&c, &["report", "The importer is fixed. Read summary.md first.", "--file", "summary.md", "--file", "out/rows.csv"]);
     let files = list_files(&conn, &id).unwrap();
@@ -691,11 +691,11 @@ fn steps_are_added_done_and_listed() {
 fn a_new_task_goes_in_a_space_that_is_there() {
     let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
     let desk = ctx(&conn, &h, None);
-    ok(&desk, &["new", "--space", "Platform", "--title", "First ever"]);
-    ok(&desk, &["new", "--space", "Pricing", "--title", "Price list", "--new-space"]);
-    let out = sh(&desk, &["new", "--space", "Fixes", "--title", "Fix a thing"]);
+    ok(&desk, &["new", "--space", "Platform", "--title", "First ever", "--later"]);
+    ok(&desk, &["new", "--space", "Pricing", "--title", "Price list", "--new-space", "--later"]);
+    let out = sh(&desk, &["new", "--space", "Fixes", "--title", "Fix a thing", "--later"]);
     assert_eq!(out.text, "There is no space called \"Fixes\". Spaces: Platform, Pricing. Use one of them, or add --new-space to make it.");
-    ok(&desk, &["new", "--space", "platform", "--title", "Case is ignored"]);
+    ok(&desk, &["new", "--space", "platform", "--title", "Case is ignored", "--later"]);
     assert_eq!(resolve_task(&conn, "case-is-ignored").unwrap().space.unwrap().name, "Platform");
     assert!(ok(&desk, &["space", "list"]).contains("Platform  (2 open)"));
 
@@ -715,8 +715,8 @@ fn a_new_task_goes_in_a_space_that_is_there() {
 fn hold_parks_an_idle_session_and_status_says_what_a_session_does() {
     let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
     let c = ctx(&conn, &h, None);
-    ok(&c, &["new", "--space", "Atlas", "--title", "One thing"]);
-    ok(&c, &["new", "--space", "Atlas", "--title", "Other thing"]);
+    ok(&c, &["new", "--space", "Atlas", "--title", "One thing", "--later"]);
+    ok(&c, &["new", "--space", "Atlas", "--title", "Other thing", "--later"]);
     ok(&c, &["open", "one-thing"]);
     ok(&c, &["open", "other-thing"]);
     h.set_terminal("t1", Some("working"), Some("claude-code"));
@@ -895,7 +895,7 @@ fn a_front_desk_keeps_lasting_facts_about_the_owner_and_a_task_session_cannot() 
 fn account_moves_a_tasks_idle_session_and_is_not_for_a_session() {
     let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
     let c = ctx(&conn, &h, None);
-    ok(&c, &["new", "--space", "Atlas", "--title", "Move the data"]);
+    ok(&c, &["new", "--space", "Atlas", "--title", "Move the data", "--later"]);
     assert!(sh(&c, &["account", "move-the-data"]).text.contains("--to"));
     assert!(sh(&c, &["account", "move-the-data", "--to", "b"]).text.contains("no open session"));
     assert!(sh(&c, &["account", "--help"]).text.contains("unpack account <task> --to <login>"));
@@ -911,8 +911,8 @@ fn account_moves_a_tasks_idle_session_and_is_not_for_a_session() {
 fn a_goal_is_added_linked_listed_and_finished() {
     let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
     let desk = ctx(&conn, &h, None);
-    ok(&desk, &["new", "--space", "Atlas", "--title", "Move the pricing page"]);
-    ok(&desk, &["new", "--space", "Atlas", "--title", "Fix the importer"]);
+    ok(&desk, &["new", "--space", "Atlas", "--title", "Move the pricing page", "--later"]);
+    ok(&desk, &["new", "--space", "Atlas", "--title", "Fix the importer", "--later"]);
     assert_eq!(ok(&desk, &["goal", "list"]), "No goals.");
     let out = ok(&desk, &["goal", "add", "Atlas move", "--aim", "Customers see prices at once", "--task", "move-the-pricing-page", "--started", "2026-02-01"]);
     assert!(out.starts_with("Suggested."), "{out}");
@@ -991,7 +991,7 @@ fn achievements_are_imported_from_a_file_suggested_or_kept() {
 #[test]
 fn goal_and_achievement_commands_are_for_the_front_desk_and_the_owner_not_a_session() {
     let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
-    ok(&ctx(&conn, &h, None), &["new", "--space", "Atlas", "--title", "One thing"]);
+    ok(&ctx(&conn, &h, None), &["new", "--space", "Atlas", "--title", "One thing", "--later"]);
     let session = ctx(&conn, &h, Some("one-thing"));
     for line in [&["goal", "add", "Atlas move"][..], &["goal", "list"][..], &["achievement", "draft", "--title", "x"][..]] {
         let refused = sh(&session, line);
@@ -1004,4 +1004,117 @@ fn goal_and_achievement_commands_are_for_the_front_desk_and_the_owner_not_a_sess
     assert!(help.contains("goal add|list|link|done|drop") && help.contains("achievement draft|import"), "{help}");
     let desk = Ctx { desk_env: Some("desk-1".to_string()), ..ctx(&conn, &h, None) };
     assert_eq!(sh(&desk, &["goal", "list"]).code, 0, "a front desk may run them");
+}
+
+// ---- a new task starts by itself; drafts; results in parts ----
+
+fn started_ctx<'a>(conn: &'a Connection, herdr: &'a FakeHerdr, task: Option<&str>) -> Ctx<'a> {
+    cfg_set(conn, "record.default_folder", "C:/projects").unwrap();
+    let mut c = ctx(conn, herdr, task);
+    c.data_dir = work_folder();
+    c
+}
+
+#[test]
+fn new_records_the_ask_and_starts_the_session_and_a_tell_does_not_start_a_second() {
+    let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
+    let c = started_ctx(&conn, &h, None);
+    let said = ok(&c, &["new", "--space", "Atlas", "--title", "Fix the importer", "Rows without a date are dropped. Keep them."]);
+    let lines: Vec<&str> = said.lines().collect();
+    assert!(lines[0].starts_with("fix-the-importer  ") && lines[1] == "Session: started.", "{said}");
+    ok(&c, &["tell", "fix-the-importer", "Also the Beacon rows."]);
+    let id = resolve_task(&conn, "fix-the-importer").unwrap().task.id;
+    assert_eq!(sessions_for_task(&conn, &id).unwrap().len(), 1);
+    let waiting = crate::record::store::peek_undelivered(&conn, crate::record::store::Side::Task, std::slice::from_ref(&id)).unwrap();
+    assert_eq!(waiting.iter().map(|e| e.body.as_str()).collect::<Vec<_>>(), ["Also the Beacon rows."], "kept until the session reads it");
+    let asks = list_entries(&conn, &id, None).unwrap();
+    assert!(asks.iter().any(|e| e.kind == EntryKind::Ask && e.body == "Rows without a date are dropped. Keep them."));
+}
+
+#[test]
+fn new_later_does_not_start_and_new_with_herdr_down_succeeds() {
+    let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
+    let c = started_ctx(&conn, &h, None);
+    assert_eq!(ok(&c, &["new", "--space", "Atlas", "--title", "Later one", "--later"]).lines().count(), 1);
+    let later = resolve_task(&conn, "later-one").unwrap();
+    assert!(later.start_wanted.is_none() && live_session(&conn, &later.task.id).unwrap().is_none());
+    assert_eq!(list_entries(&conn, &later.task.id, None).unwrap()[0].body, "Later one", "with no ask given, the title is the ask");
+    h.down.set(true);
+    let said = ok(&c, &["new", "--space", "Atlas", "--title", "Waits"]);
+    assert!(said.ends_with("Session: starts as soon as Herdr is running."), "{said}");
+    assert!(resolve_task(&conn, "waits").unwrap().start_wanted.is_some());
+}
+
+#[test]
+fn a_draft_is_checked_stored_and_shown() {
+    let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
+    one_task(&conn, &h);
+    let mut c = ctx(&conn, &h, Some("one-thing"));
+    c.cwd = work_folder();
+    std::fs::write(c.cwd.join("plan.md"), "# plan").unwrap();
+    std::fs::write(c.cwd.join("message.md"), "\u{feff}Hi Jordan,\r\n\r\nThe plan is in out/plan.md.\r\n").unwrap();
+    for (line, words) in [
+        (&["draft", "--to", "Jordan", "Hi"][..], "--via"),
+        (&["draft", "--via", "teams", "Hi"][..], "--to"),
+        (&["draft", "--via", "teams", "--to", "Jordan"][..], "Give the message"),
+        (&["draft", "--via", "teams", "--to", "Jordan", "  "][..], "Give the message"),
+        (&["draft", "--via", "teams", "--to", "Jordan", "Hi", "--file", "gone.md"][..], "Could not find"),
+        (&["draft", "--via", "teams", "--to", "Jordan", "Hi", "--files-by", "me"][..], "owner or session"),
+    ] {
+        let out = sh(&c, line);
+        assert!(out.code == 1 && out.text.contains(words), "{line:?}: {}", out.text);
+    }
+    assert!(sh(&c, &["draft", "--via", "teams", "--to", "Jordan", &"x".repeat(8001)]).text.contains("8000"));
+    ok(&c, &["draft", "--via", "Teams", "--to", "Jordan", "--to", "Sam", "--where", "Atlas chat", "--body-file", "message.md", "--file", "plan.md", "--about", "The plan"]);
+    let id = resolve_task(&conn, "one-thing").unwrap();
+    assert_eq!(id.work_state.as_str(), "needs_you");
+    let e = list_entries(&conn, &id.task.id, None).unwrap().into_iter().find(|e| e.kind == EntryKind::Draft).unwrap();
+    assert_eq!((e.state.as_deref(), e.body.as_str()), (Some("open"), "Hi Jordan,\n\nThe plan is in out/plan.md."));
+    let json = serde_json::to_value(e.draft.unwrap()).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({"via": "teams", "to": ["Jordan", "Sam"], "where": "Atlas chat", "subject": null, "files": [{"path": c.cwd.join("plan.md").to_string_lossy(), "name": "plan.md", "exists": true}], "files_by": "owner", "about": "The plan", "stage": "review"})
+    );
+    let desk = ctx(&conn, &h, None);
+    assert!(ok(&desk, &["inbox"]).contains("teams to Jordan, Sam: Hi Jordan,"));
+    assert!(crate::record::search::search_rich(&conn, "Sam", &["draft".to_string()], 5).unwrap().len() == 1);
+}
+
+#[test]
+fn ask_refuses_a_send_option_from_rules_three_only() {
+    let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
+    one_task(&conn, &h);
+    let mut c = ctx(&conn, &h, Some("one-thing"));
+    let line = ["ask", "Post it?", "--options", "Not yet | send it now"];
+    let out = sh(&c, &line);
+    assert!(out.code == 1 && out.text.contains("unpack draft --help"), "{}", out.text);
+    c.rules_env = Some("2".to_string());
+    assert!(!legacy_session(Some("t"), None, Some("2")), "rules 2 is not the old way");
+    ok(&c, &line);
+}
+
+#[test]
+fn a_report_takes_its_parts_and_a_plain_one_has_none() {
+    let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
+    one_task(&conn, &h);
+    let c = ctx(&conn, &h, Some("one-thing"));
+    for (line, words) in [
+        (&["report", "Done.", "--outcome", "maybe"][..], "done, partly or blocked"),
+        (&["report", "Done.", "--link", "Page | ftp://example.org"][..], "http"),
+        (&["report", "Done.", "--check", "a", "--check", "b", "--check", "c", "--check", "d", "--check", "e"][..], "At most 4"),
+    ] {
+        let out = sh(&c, line);
+        assert!(out.code == 1 && out.text.contains(words), "{line:?}: {}", out.text);
+    }
+    assert!(sh(&c, &["report", "Done.", "--did", &"x".repeat(201)]).text.contains("200"));
+    let id = resolve_task(&conn, "one-thing").unwrap().task.id;
+    ok(&c, &["report", "Plain."]);
+    ok(&c, &["report", "In parts.", "--outcome", "Partly", "--did", "Fixed the import", "--check", "Open the page", "--link", "The page | https://example.org/a", "--link", "https://example.org/b"]);
+    let mut results: Vec<_> = list_entries(&conn, &id, None).unwrap().into_iter().filter(|e| e.kind == EntryKind::Result).collect();
+    results.reverse();
+    assert_eq!(results[0].report, None);
+    assert_eq!(
+        serde_json::to_value(&results[1].report).unwrap(),
+        serde_json::json!({"outcome": "partly", "did": ["Fixed the import"], "check": ["Open the page"], "links": [{"title": "The page", "url": "https://example.org/a"}, {"title": "https://example.org/b", "url": "https://example.org/b"}], "files": []})
+    );
 }

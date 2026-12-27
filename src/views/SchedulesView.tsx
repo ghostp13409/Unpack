@@ -1,6 +1,7 @@
 import { Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "../components/Button";
+import { ListenerSection } from "../components/ListenerSection";
 import { ScheduleSwitch } from "../components/ScheduleSwitch";
 import { activeSchedules, deskWords, lastRunWords, suggestedSchedules } from "../lib/schedules";
 import type { Schedule } from "../lib/types";
@@ -140,6 +141,7 @@ export function SchedulesView() {
             <p>A schedule sends a message to a front desk at set times. Add one here, or ask a front desk for something regular and it will offer one.</p>
           </div>
         )}
+        <ListenerSection />
       </div>
     </div>
   );

@@ -96,7 +96,8 @@ pub fn check(p: &Profile) -> Result<Profile, String> {
     }
     for (name, label) in [(&p.default_folder, "projects folder"), (&p.home, "Unpack folder")] {
         if !name.is_empty() && !std::path::Path::new(name).is_absolute() {
-            return Err(format!("The {label} needs a full path, like C:/projects."));
+            let like = if cfg!(windows) { "C:/projects" } else { "/Users/you/projects" };
+            return Err(format!("The {label} needs a full path, like {like}."));
         }
     }
     for a in &mut p.accounts {

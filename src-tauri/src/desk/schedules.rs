@@ -25,15 +25,20 @@ pub enum Outcome {
 
 /// The desk a schedule's text goes to: its own while that is open, else the one used last, else a new one named "Schedules".
 pub fn target_desk(conn: &Connection, s: &Schedule) -> Result<String, String> {
-    if let Some(id) = &s.desk_id
-        && store::get_open(conn, id).is_ok()
-    {
-        return Ok(id.clone());
-    }
-    match store::list_open(conn)?.into_iter().next() {
-        Some(desk) => Ok(desk.id),
+    match open_desk(conn, s.desk_id.as_deref())? {
+        Some(id) => Ok(id),
         None => Ok(store::create(conn, Some("Schedules"), None)?.id),
     }
+}
+
+/// `own` while it is open, else the desk used last, if there is one.
+pub(super) fn open_desk(conn: &Connection, own: Option<&str>) -> Result<Option<String>, String> {
+    if let Some(id) = own
+        && store::get_open(conn, id).is_ok()
+    {
+        return Ok(Some(id.to_string()));
+    }
+    Ok(store::list_open(conn)?.into_iter().next().map(|d| d.id))
 }
 
 fn changed(app: &AppHandle) {
@@ -54,7 +59,7 @@ pub async fn run_schedule(app: &AppHandle, id: &str) -> Result<Outcome, String> 
     if host.run_state(&desk_id) == "working" {
         return Ok(Outcome::Waiting(STILL_ANSWERING.to_string()));
     }
-    let sent = send_turn(app, &state, &host, &desk_id, &s.prompt, Some(&s.title)).await;
+    let sent = send_turn(app, &state, &host, &desk_id, &s.prompt, Some(&s.title), false).await;
     let (status, outcome) = match sent {
         Ok(()) => ("sent".to_string(), Outcome::Sent),
         Err(e) if e == STILL_ANSWERING || e == IN_HERDR => return Ok(Outcome::Waiting(e)),

@@ -6,6 +6,7 @@ import { Sheet } from "../components/Sheet";
 import { useDragDrop } from "../hooks/useDragDrop";
 import * as api from "../lib/api";
 import type { Capture } from "../lib/types";
+import { keyLabel, modKey } from "../lib/platform";
 import { notReadyMessage, providerReady } from "../store/provider";
 import { useStore } from "../store/useStore";
 import { ReviewPanel } from "./ReviewPanel";
@@ -24,6 +25,7 @@ export function CaptureSheet() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [capture, setCapture] = useState<Capture | null>(null);
+  const [startNow, setStartNow] = useState(true);
   const textRef = useRef<HTMLTextAreaElement>(null);
 
   const reset = useCallback(() => {
@@ -32,6 +34,7 @@ export function CaptureSheet() {
     setBusy(false);
     setError(null);
     setCapture(null);
+    setStartNow(true);
   }, []);
 
   const onClose = useCallback(() => {
@@ -72,7 +75,7 @@ export function CaptureSheet() {
   };
 
   const quickAdd = async () => {
-    const t = await createQuick(text);
+    const t = await createQuick(text, startNow);
     if (t) {
       selectTask(t.id);
       setView("tasks");
@@ -81,7 +84,7 @@ export function CaptureSheet() {
   };
 
   const onKey = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+    if (e.key === "Enter" && modKey(e)) {
       e.preventDefault();
       void process();
     } else if (e.key === "Enter" && !e.shiftKey && files.length === 0 && text.trim() && !text.includes("\n")) {
@@ -100,7 +103,10 @@ export function CaptureSheet() {
       footer={
         capture ? undefined : (
           <>
-            <span className="hint">Enter adds a quick task &middot; Ctrl+Enter processes with AI</span>
+            <span className="hint">Enter adds a quick task &middot; {keyLabel("Enter")} processes with AI</span>
+            <label className="toggle" title="A quick task gets its session at once">
+              <input type="checkbox" checked={startNow} onChange={(e) => setStartNow(e.target.checked)} /> Start it now
+            </label>
             <Button variant="ghost" onClick={onClose} disabled={busy}>
               Cancel
             </Button>

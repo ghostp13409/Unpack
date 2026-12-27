@@ -36,6 +36,7 @@ const KIND_LABEL: Record<SearchKind, string> = {
   checkpoint: "Checkpoint",
   file: "File",
   source: "Message",
+  draft: "Draft",
 };
 
 export const kindLabel = (kind: SearchKind): string => KIND_LABEL[kind] ?? kind;

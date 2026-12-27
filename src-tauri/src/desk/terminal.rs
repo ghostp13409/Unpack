@@ -6,7 +6,8 @@ use super::launch::{front_desk_rules_for, ALWAYS_ALLOWED};
 use super::store::{self, DeskRow};
 use crate::ai::claude_code;
 use crate::record::herdr::{HSpace, Herdr};
-use crate::record::session::{powershell_argv, ps_quote};
+use crate::record::session::ps_quote;
+use crate::record::shell::{export, path_first, sh_quote, Shell};
 use rusqlite::Connection;
 use std::path::Path;
 
@@ -71,18 +72,42 @@ pub fn terminal_script(exe: &Path, args: &[String], desk_id: &str, config_dir: O
     script
 }
 
+/// `terminal_script` for zsh and bash, where a quoted argument reaches the program as it is.
+pub fn terminal_script_posix(exe: &Path, args: &[String], desk_id: &str, config_dir: Option<&str>, bin_dir: Option<&Path>, data_dir: Option<&str>) -> String {
+    let mut script = export("UNPACK_DESK", desk_id);
+    if let Some(bin) = bin_dir {
+        script.push_str(&path_first(&bin.display().to_string()));
+    }
+    if let Some(dir) = config_dir {
+        script.push_str(&export("CLAUDE_CONFIG_DIR", dir));
+    }
+    if let Some(dir) = data_dir {
+        script.push_str(&export("UNPACK_DATA_DIR", dir));
+    }
+    script.push_str(&sh_quote(&exe.display().to_string()));
+    for arg in args {
+        script.push(' ');
+        script.push_str(&sh_quote(arg));
+    }
+    script
+}
+
 /// Everything needed to start this desk in a terminal, from the same settings the in-app desk uses (account folder, model, allowed tools).
 pub fn spec(conn: &Connection, desk: &DeskRow) -> Result<Spec, String> {
     let exe = claude_code::locate(&crate::settings::load(conn).claude_code_path).ok_or_else(|| claude_code::CcError::NotFound.to_string())?;
     let s = desk_settings(conn, &desk.account);
     let data_dir = non_empty_env("UNPACK_DATA_DIR");
-    let bin = non_empty_env("LOCALAPPDATA").map(|base| Path::new(&base).join("Unpack").join("bin"));
-    crate::record::session::windows_only()?;
+    let bin = crate::folders::command_dir();
     let folder = crate::folders::desk_folder(conn)?.display().to_string();
     let rules = format!("{} {TERMINAL_NOTE}", front_desk_rules_for(conn));
     let args = terminal_args(desk, &s.allow, s.model.as_deref(), &rules, "unpack");
-    let script = terminal_script(&exe, &args, &desk.id, s.config_dir.as_deref(), bin.as_deref(), data_dir.as_deref());
-    Ok(Spec { folder, argv: powershell_argv(&script) })
+    let shell = Shell::here();
+    let build = match shell {
+        Shell::PowerShell => terminal_script,
+        Shell::Posix(_) => terminal_script_posix,
+    };
+    let script = build(&exe, &args, &desk.id, s.config_dir.as_deref(), bin.as_deref(), data_dir.as_deref());
+    Ok(Spec { folder, argv: shell.run_and_stay(&script) })
 }
 
 /// Whether Herdr still has this terminal.
@@ -209,9 +234,26 @@ mod tests {
         let d = desk(&conn);
         let rules = format!("{} {TERMINAL_NOTE}", super::super::launch::front_desk_rules(None, None));
         let script = terminal_script(Path::new("claude.exe"), &terminal_args(&d, &[], None, &rules, "unpack"), &d.id, None, None, None);
-        let argv = powershell_argv(&script);
+        let argv = Shell::PowerShell.run_and_stay(&script);
         assert_eq!(argv[..4], ["powershell", "-NoLogo", "-NoExit", "-EncodedCommand"]);
         assert!(argv[4].len() < 30_000, "the command line must stay under the Windows limit: {}", argv[4].len());
+    }
+
+    #[test]
+    fn the_posix_script_quotes_every_argument_as_it_is() {
+        let script = terminal_script_posix(
+            Path::new("/Users/sam/.local/bin/claude"),
+            &["--append-system-prompt".to_string(), "Say \"hi\" to Sam's desk\n$HOME `id`".to_string()],
+            "d1",
+            Some("/Users/sam/.claude-two"),
+            Some(Path::new("/Users/sam/.local/bin")),
+            Some("/tmp/scratch"),
+        );
+        assert_eq!(
+            script,
+            "export UNPACK_DESK='d1'; export PATH='/Users/sam/.local/bin':\"$PATH\"; export CLAUDE_CONFIG_DIR='/Users/sam/.claude-two'; export UNPACK_DATA_DIR='/tmp/scratch'; \
+'/Users/sam/.local/bin/claude' '--append-system-prompt' 'Say \"hi\" to Sam'\\''s desk\n$HOME `id`'"
+        );
     }
 
     #[test]

@@ -124,11 +124,15 @@ pub fn locate(override_path: &str) -> Option<PathBuf> {
         return if p.is_file() { Some(p) } else { None };
     }
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|v| std::env::split_paths(&v).collect()).unwrap_or_default();
-    if let Some(home) = std::env::var_os("USERPROFILE") {
-        dirs.push(PathBuf::from(home).join(".local").join("bin"));
-    }
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        dirs.push(PathBuf::from(local).join("Programs").join("claude"));
+    if cfg!(windows) {
+        if let Some(home) = std::env::var_os("USERPROFILE") {
+            dirs.push(PathBuf::from(home).join(".local").join("bin"));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            dirs.push(PathBuf::from(local).join("Programs").join("claude"));
+        }
+    } else {
+        dirs.extend(crate::folders::mac_tool_folders(std::env::var_os("HOME").as_deref().map(Path::new)));
     }
     for d in dirs {
         for name in EXE_NAMES {
@@ -200,11 +204,14 @@ pub struct CcRun {
 }
 
 async fn run_print(run: &CcRun, prompt: &str, schema: &Value, extra: &[String], cwd: &Path) -> Result<Envelope, CcError> {
-    run_print_with(run, SYSTEM_PROMPT, prompt, schema, extra, cwd).await
+    run_print_with(run, SYSTEM_PROMPT, prompt, schema, extra, cwd, None).await
 }
 
-async fn run_print_with(run: &CcRun, system: &str, prompt: &str, schema: &Value, extra: &[String], cwd: &Path) -> Result<Envelope, CcError> {
+async fn run_print_with(run: &CcRun, system: &str, prompt: &str, schema: &Value, extra: &[String], cwd: &Path, config_dir: Option<&str>) -> Result<Envelope, CcError> {
     let mut cmd = command(&run.exe);
+    if let Some(dir) = config_dir {
+        cmd.env("CLAUDE_CONFIG_DIR", dir);
+    }
     cmd.arg("-p")
         .args(["--output-format", "json"])
         .arg("--json-schema")
@@ -296,8 +303,13 @@ pub async fn run_extraction(run: &CcRun, req: &ExtractionRequest) -> Result<(Mod
 
 /// One question with its own instructions and an answer in the shape of `schema`; no tools.
 pub async fn run_json(run: &CcRun, system: &str, prompt: &str, schema: &Value) -> Result<Value, CcError> {
+    run_json_in(run, system, prompt, schema, None).await
+}
+
+/// `run_json` signed in from another Claude config folder (a login's), when one is given.
+pub async fn run_json_in(run: &CcRun, system: &str, prompt: &str, schema: &Value, config_dir: Option<&str>) -> Result<Value, CcError> {
     std::fs::create_dir_all(&run.scratch_dir).map_err(|e| CcError::Io(e.to_string()))?;
-    let env = run_print_with(run, system, prompt, schema, &["--tools".to_string(), String::new()], &run.scratch_dir).await?;
+    let env = run_print_with(run, system, prompt, schema, &["--tools".to_string(), String::new()], &run.scratch_dir, config_dir).await?;
     env.structured_output.ok_or(CcError::NoStructuredOutput)
 }
 

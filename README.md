@@ -12,15 +12,17 @@ A desktop app that keeps your work in one place while Claude Code does it.
   look at and session stuck on a key press. Schedules let a front desk do things by itself at set times ("every morning,
   check for updates") while Unpack is open.
 
-Built with Tauri 2 (Rust) and React + TypeScript. Windows only for now (macOS is not supported yet).
+Built with Tauri 2 (Rust) and React + TypeScript. Runs on Windows. macOS is supported too, but it is new and has not been
+tested on many machines.
 
 ## Requirements
 
-- Windows 10 or 11
+- Windows 10 or 11, or macOS 13.3 or newer (Apple silicon or Intel)
 - Claude Code, signed in with your Claude account
 - Herdr, the desktop app or the terminal version (https://herdr.dev)
-- To build it: git, Node.js 20 or newer, Rust stable (1.90 or newer) via rustup, the Visual Studio C++ build tools, and the
-  WebView2 runtime (already on Windows 10 and 11)
+- To build it: git, Node.js 22.12 or newer, Rust stable (1.90 or newer) via rustup, the Visual Studio C++ build tools, and the
+  WebView2 runtime (already on Windows 10 and 11). On a Mac: the Xcode command line tools, git, Node.js 22.12 or newer
+  and Rust
 
 ## Install
 
@@ -38,6 +40,19 @@ Then open **Unpack** from the Start menu. To update later: `powershell -Executio
 
 The install puts the window program at `%LOCALAPPDATA%\Unpack\unpack.exe` and the console command at
 `%LOCALAPPDATA%\Unpack\bin\unpack.exe` (that folder goes on your user PATH). It adds no Defender exclusions and no start-up entries.
+
+### On a Mac
+
+New, and not tested on many machines. With the tools above in place:
+
+```bash
+bash support/install.sh      # builds, then installs ~/Applications/Unpack.app and ~/.local/bin/unpack
+bash support/update.sh       # later: pull, back up the database, build and install again
+```
+
+Data is in `~/Library/Application Support/Unpack`, the API key (if you use one) in the Keychain, and shortcuts use Cmd
+where this page says Ctrl. The desktop app of Herdr needs Apple silicon; on an Intel Mac use the terminal version.
+The paths and PowerShell commands below are the Windows ones; [INSTALL.md](INSTALL.md#macos) has the Mac ones.
 
 ## Working on it
 
@@ -264,7 +279,7 @@ Most of these are in Settings too. From a terminal: `unpack config set <key> <va
 - Nothing is sent anywhere except to Claude (through Claude Code or the API). Each request carries the inputs you dropped plus
   a compact list of your open tasks so the model can update existing ones. PDFs on the Claude Code provider are copied into a
   per-capture folder under the data directory and removed afterwards.
-- The window draws its own title bar; there is no native chrome.
+- On Windows the window draws its own title bar, with no native chrome. On a Mac it keeps the system's window buttons.
 
 ## Layout
 
@@ -274,7 +289,7 @@ src/lib/mockApi.ts   browser-only stand-in for the backend
 src-tauri/src/       Rust: models, SQLite repo, ranking, ingest parsers, Claude client + prompt,
                      apply/undo, record and sessions, front desks, Herdr drivers, Tauri commands,
                      command-line modes and the MCP server (mcp.rs)
-support/             install.ps1, update.ps1 and the skills they copy to ~/.claude/skills
+support/             install.ps1 / install.sh, update.ps1 / update.sh and the skills they copy to ~/.claude/skills
 INSTALL.md           the install guide, written for a Claude Code session
 docs/                original brief, design specs and build plans
 ```

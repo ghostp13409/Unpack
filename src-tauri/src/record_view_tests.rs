@@ -704,3 +704,79 @@ fn a_dismissed_stuck_card_returns_with_a_new_stop() {
     crate::record::store::set_session(&conn, &session.id, "last_stop_at", Some("2020-01-02T00:00:00Z")).unwrap();
     assert_eq!(stuck(&conn), 1, "a new stop shows it again");
 }
+
+// ---- drafts and tasks that are starting ----
+
+fn draft(conn: &Connection, task_id: &str, files_by: &str) -> String {
+    let data = serde_json::json!({"draft": {"via": "teams", "to": ["Jordan"], "where": null, "subject": null, "files": [{"path": "C:/projects/Atlas/plan.md", "name": "plan.md"}], "files_by": files_by, "about": null, "stage": "review"}});
+    crate::record::store::add_entry_with(conn, &crate::record::store::NewEntry { task_id, kind: EntryKind::Draft, body: "Hi Jordan", why: None, replaces: None, source_id: None, answer_to: None, session_id: None }, Some(&data)).unwrap().id
+}
+
+fn answers(conn: &Connection, task_id: &str) -> Vec<String> {
+    crate::record::store::list_entries(conn, task_id, None).unwrap().into_iter().filter(|e| e.kind == EntryKind::Answer).map(|e| e.body).collect()
+}
+
+#[test]
+fn a_draft_is_decided_once_and_the_session_is_told_what() {
+    let (conn, h) = (open_memory().unwrap(), FakeHerdr::default());
+    h.down.set(true);
+    let dir = std::env::temp_dir();
+    let cases = [
+        ("send", None, "Send it as written."),
+        ("send", Some("Hi Jordan"), "Send it as written."),
+        ("send", Some("Hello Jordan"), "Send this version instead, exactly as written:\n\nHello Jordan"),
+        ("self", None, "I sent it myself. Do not send it."),
+        ("change", Some("shorter"), "Do not send it yet. Change this: shorter"),
+        ("skip", None, "Do not send it."),
+    ];
+    for (i, (action, text, said)) in cases.into_iter().enumerate() {
+        let t = crate::record::store::create_task(&conn, "Atlas", &format!("Task {i}")).unwrap();
+        let d = draft(&conn, &t.task.id, "session");
+        draft_decide(&conn, &h, &dir, &d, action, text).unwrap();
+        assert_eq!(answers(&conn, &t.task.id), [said]);
+        let e = crate::record::store::get_entry(&conn, &d).unwrap().unwrap();
+        assert_eq!((e.state.as_deref(), e.draft.unwrap().stage.as_str()), (Some("answered"), "done"));
+        assert_eq!(e.body, if said.ends_with("Hello Jordan") { "Hello Jordan" } else { "Hi Jordan" });
+        assert!(draft_decide(&conn, &h, &dir, &d, action, text).is_err(), "decided once");
+        assert_ne!(crate::record::store::resolve_task(&conn, &t.task.id).unwrap().work_state.as_str(), "needs_you");
+    }
+}
+
+#[test]
+fn files_the_owner_attaches_keep_the_draft_until_they_are_on() {
+    let (conn, h, now) = (open_memory().unwrap(), FakeHerdr::default(), Utc::now());
+    h.down.set(true);
+    let dir = std::env::temp_dir();
+    let t = crate::record::store::create_task(&conn, "Atlas", "Send the plan").unwrap();
+    let d = draft(&conn, &t.task.id, "owner");
+    let home = record_home_with(&conn, Ok(Vec::new()), now).unwrap();
+    let card = serde_json::to_value(&home.needs_you[0]).unwrap();
+    assert_eq!((card["kind"].as_str(), card["draft"]["stage"].as_str(), card["explained"].as_bool()), (Some("draft"), Some("review"), Some(false)));
+    assert_eq!(card["draft"]["files"][0]["exists"], false);
+    assert!(draft_decide(&conn, &h, &dir, &d, "attached", None).is_err(), "not sent yet");
+    assert!(draft_decide(&conn, &h, &dir, &d, "send", Some("  ")).is_err());
+
+    draft_decide(&conn, &h, &dir, &d, "send", None).unwrap();
+    let page = record_task_with(&conn, &t.task.id, &[], now).unwrap();
+    assert_eq!(page.draft.unwrap().draft.unwrap().stage, "attach");
+    assert_eq!(record_home_with(&conn, Ok(Vec::new()), now).unwrap().needs_you.len(), 1, "still under Needs you");
+    assert!(draft_decide(&conn, &h, &dir, &d, "skip", None).is_err());
+
+    draft_decide(&conn, &h, &dir, &d, "attached", None).unwrap();
+    assert_eq!(answers(&conn, &t.task.id), ["Send it as written."], "attaching sends no message");
+    assert!(record_home_with(&conn, Ok(Vec::new()), now).unwrap().needs_you.is_empty());
+    assert!(record_task_with(&conn, &t.task.id, &[], now).unwrap().draft.is_none());
+}
+
+#[test]
+fn a_task_waiting_for_its_session_says_starting() {
+    let conn = open_memory().unwrap();
+    let t = crate::record::store::create_task(&conn, "Atlas", "Fix the importer").unwrap();
+    crate::record::store::want_start(&conn, &t.task.id).unwrap();
+    let now = Utc::now();
+    let home = record_home_with(&conn, Ok(Vec::new()), now).unwrap();
+    let row = serde_json::to_value(&home.spaces[0].tasks[0]).unwrap();
+    assert_eq!((row["starting"].as_bool(), row["start_error"].is_null()), (Some(true), true));
+    assert!(record_task_with(&conn, &t.task.id, &[], now).unwrap().starting);
+    assert!(record_overview(&conn, &[], now).unwrap()[0].starting);
+}

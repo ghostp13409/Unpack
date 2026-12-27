@@ -2,10 +2,12 @@
 //! the same database as the tasks so any session can pick a task up again.
 
 pub mod brief;
+pub mod explain;
 pub mod goals;
 pub mod herdr;
 pub mod herdr_tui;
 pub mod import;
+pub mod listeners;
 pub mod hooks;
 pub mod offers;
 pub mod paths;
@@ -13,6 +15,7 @@ pub mod schedules;
 pub mod schema;
 pub mod search;
 pub mod session;
+pub mod shell;
 pub mod store;
 pub mod switch;
 pub mod trees;
