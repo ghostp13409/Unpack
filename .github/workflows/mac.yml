@@ -1,0 +1,75 @@
+name: macOS build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            runner: macos-15
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add ${{ matrix.target }}
+
+      - name: Front end packages
+        run: npm ci
+
+      - name: Front end tests
+        run: npm test
+
+      # The Rust code embeds dist/, so it has to exist before cargo test.
+      - name: Front end build
+        run: npm run build
+
+      - name: Rust tests
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --target ${{ matrix.target }}
+
+      # tauri.macos.conf.json signs ad hoc ("-"). No certificate or secret is used.
+      - name: Build the app and the disk image
+        run: npm run tauri -- build --target ${{ matrix.target }} --bundles app,dmg
+
+      - name: Package
+        run: |
+          out="src-tauri/target/${{ matrix.target }}/release"
+          app="$out/bundle/macos/Unpack.app"
+          codesign --verify --deep --strict "$app"
+          mkdir -p dist-mac/cli
+          cp "$out"/bundle/dmg/*.dmg dist-mac/
+          # ditto keeps the run permissions, which an artifact upload of loose files would lose.
+          ditto -c -k --keepParent "$app" "dist-mac/Unpack-${{ matrix.target }}.app.zip"
+          cp "$out/unpack-cli" dist-mac/cli/unpack
+          codesign --verify dist-mac/cli/unpack || codesign --force --sign - dist-mac/cli/unpack
+          ditto -c -k dist-mac/cli "dist-mac/unpack-command-${{ matrix.target }}.zip"
+          rm -rf dist-mac/cli
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Unpack-${{ matrix.target }}
+          path: dist-mac/*
+          if-no-files-found: error
